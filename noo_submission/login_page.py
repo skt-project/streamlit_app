@@ -871,6 +871,11 @@ def _js_cookie(token: str, detik: int):
 
 def keluar():
     ss = st.session_state
+    try:
+        from presence import leave       # langsung hilang dari daftar online (kalau tidak, hilang sendiri setelah ~45 detik)
+        leave(ss.get("_presence_sid"))
+    except Exception:
+        pass
     ss.clear()
     ss["_auth_dicoba"] = True      # cookie lama masih terbaca di sesi ini -> jangan dipulihkan lagi
     ss["_hapus_cookie"] = True

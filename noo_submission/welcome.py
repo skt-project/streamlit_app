@@ -30,14 +30,14 @@ def _tentukan(user: dict, indo: bool = False):
     return (distri or ("Akun kamu" if indo else "Your account")), sub, peran, region, True
 
 
-def _hewan_besar() -> str:
+def _hewan_besar(ukuran: int = 132) -> str:
     """Hewan kawaii ACAK setiap kali login (dipilih sekali per sesi, supaya tidak berganti saat dialog digambar ulang);
     digerakkan lewat CSS (.wl-hewan)."""
     ss = st.session_state
     if ss.get("_welcome_hewan") not in _HEWAN_SVG:
         ss["_welcome_hewan"] = random.choice(_HEWAN_URUT)
     h = ss["_welcome_hewan"]
-    return (f'<svg class="wl-hewan" width="132" height="132" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">'
+    return (f'<svg class="wl-hewan" width="{ukuran}" height="{ukuran}" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">'
             f'{_HEWAN_SVG[h]}</svg>')
 
 
@@ -64,12 +64,43 @@ def _catatan(indo: bool) -> str:
             "and attach a screenshot. Please do not send it via WhatsApp.")
 
 
+def _is_rsa(user: dict) -> bool:
+    return str((user or {}).get("tagging") or "").strip().upper() == "RSA"
+
+
+def dialog_welcome(user: dict, indo: bool = False, pilih_rsa: bool = False):
+    """indo=True (app_submission): teks Bahasa Indonesia + tombol yang membuka Help & Support.
+    pilih_rsa=True (hanya app_main, akun RSA): ada dropdown nama RSA & pop-up tidak bisa ditutup sebelum dipilih."""
+    (_dlg_rsa if (pilih_rsa and _is_rsa(user)) else _dlg_biasa)(user, indo, pilih_rsa)
+
+
 @st.dialog(" ", width="small")
-def dialog_welcome(user: dict, indo: bool = False):
-    """indo=True (app_submission): teks Bahasa Indonesia + tombol yang membuka Help & Support."""
+def _dlg_biasa(user: dict, indo: bool = False, pilih_rsa: bool = False):
+    _isi_welcome(user, indo, pilih_rsa)
+
+
+@st.dialog(" ", width="small", dismissible=False)      # tanpa silang & klik di luar tidak menutup
+def _dlg_rsa(user: dict, indo: bool = False, pilih_rsa: bool = False):
+    _isi_welcome(user, indo, pilih_rsa)
+
+
+def _pilih_rsa(indo: bool):
+    """Dropdown nama RSA (+ kolom nama kalau 'Others'). -> nama terpilih ('' kalau belum lengkap)."""
+    from feedback import DAFTAR_RSA
+    ss = st.session_state
+    pilih = st.selectbox("Nama RSA" if indo else "RSA name", DAFTAR_RSA, index=None, key="wl_rsa",
+                         placeholder="Pilih nama RSA…" if indo else "Select RSA name…")
+    if pilih == "Others":
+        return st.text_input("Nama lainnya" if indo else "Other name", key="wl_rsa_lain",
+                             placeholder="Ketik nama Anda…" if indo else "Type your name…").strip()
+    return pilih or ""
+
+
+def _isi_welcome(user: dict, indo: bool = False, pilih_rsa: bool = False):
+    rsa = pilih_rsa and _is_rsa(user)
     kode = str(user.get("username", "")).strip().upper()
     judul, sub, peran, region, tampil_kode = _tentukan(user, indo)
-    hewan = _hewan_besar()
+    hewan = _hewan_besar(78 if rsa else 132)        # RSA: gambar bergerak versi kecil
     hati = "".join(f'<span class="wl-love" style="left:{x}%;animation-delay:{d}s;--u:{u}px">{_HATI.format(u=u, w=w)}</span>'
                    for x, d, u, w in ((14, 0.0, 15, "#f9a8b8"), (30, 1.1, 11, "#fb7185"), (66, 0.5, 13, "#f9a8b8"),
                                       (84, 1.6, 16, "#fb7185"), (50, 2.2, 11, "#f9a8b8")))
@@ -124,6 +155,13 @@ def dialog_welcome(user: dict, indo: bool = False):
 .st-key-btn_welcome_mulai button p{ color:#fff !important; font-size:15px !important; font-weight:700 !important; letter-spacing:.3px; }
 .st-key-btn_welcome_mulai button:hover{ background:#3b2a1e !important; transform:translateY(-1px); }
 </style>""", unsafe_allow_html=True)
+    if rsa:
+        st.markdown("""<style>
+.wl-stage{ height:150px !important; }
+.wl-disc{ top:10px !important; width:120px !important; height:120px !important; margin-left:-60px !important; }
+.wl-ikon{ width:34px !important; height:34px !important; }
+.wl-ikon svg{ width:17px; height:17px; }
+</style>""", unsafe_allow_html=True)
     st.markdown(
         '<div class="wl-card">'
         f'<div class="wl-hi">{"Selamat datang kembali," if indo else "Welcome back,"}</div>'
@@ -153,6 +191,11 @@ def dialog_welcome(user: dict, indo: bool = False):
         render_inbox_welcome(user)
     except Exception:
         pass
-    if st.button("Mulai  →" if indo else "Get Started  →", type="primary", width="stretch", key="btn_welcome_mulai"):
+    nama_rsa = _pilih_rsa(indo) if rsa else ""
+    if st.button("Mulai  →" if indo else "Get Started  →", type="primary", width="stretch", key="btn_welcome_mulai",
+                 disabled=bool(rsa and not nama_rsa)):
         st.session_state.pop("_chat_inbox", None)
+        if rsa:
+            st.session_state["rsa_nama"] = nama_rsa                      # dipakai presence, feedback, dll.
+            st.session_state["fb_nama_rsa"] = f"RSA - {nama_rsa}"        # sama dengan format di tabel feedback
         st.rerun()

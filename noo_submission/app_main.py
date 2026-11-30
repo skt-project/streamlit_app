@@ -572,6 +572,9 @@ def simpan_perubahan():
         ss.pesan_toast += " | ID already used, regenerated: " + ", ".join(f"{a} → {b}" for a, b in ganti_id[:5])
     if not ok_sheet:
         ss.pesan_toast += f" | Google Sheet not updated: {err_sheet[:120]}"
+        ss["sheet_err_penuh"] = err_sheet      # error lengkap, ditampilkan menetap (toast cepat hilang & terpotong)
+    else:
+        ss.pop("sheet_err_penuh", None)
         # toast cepat hilang: catat juga ke riwayat (Supabase) supaya kegagalan sinkron sheet bisa ditelusuri belakangan
         catat_riwayat("Sheet sync FAILED", f"{len(untuk_sheet)} rows: {err_sheet[:200]}",
                       distributor=_distri_pertama(df, sorted(baris_target)))
@@ -3683,6 +3686,11 @@ def main():
 
     if ss.get("pesan_toast"):
         st.toast(ss.pop("pesan_toast"), icon=ss.pop("pesan_toast_icon",":material/check_circle:"))
+    if ss.get("sheet_err_penuh"):
+        st.error(f"Google Sheet not updated (full error):\n\n{ss['sheet_err_penuh']}")
+        if st.button("Dismiss sheet error", key="btn_tutup_sheet_err"):
+            ss.pop("sheet_err_penuh", None)
+            st.rerun()
 
     user = ss.get("user", {})
     if user.get("tagging") in PERAN_BALAS:          # lonceng notifikasi: signup approval / reset password / Help & Support
@@ -3704,6 +3712,11 @@ def main():
                 dialog_inbox_bd()
             if _n_baru:
                 st.markdown(f'<span class="chat-badge">{_n_baru if _n_baru < 100 else "99+"}</span>', unsafe_allow_html=True)
+    try:
+        from presence import render_presence      # avatar siapa saja yang sedang online (kanan atas)
+        render_presence(user)
+    except Exception:
+        pass
     tampil_welcome = not ss.get("_welcome_done")           # pop-up Welcome: sekali per login (semua peran)
     if tampil_welcome:
         ss["_welcome_done"] = True
@@ -3752,7 +3765,10 @@ def main():
             "pengaturan": halaman_pengaturan,
         }[ss.halaman_aktif]()
 
-    # pop-up Welcome tidak dipakai di app_main (hanya di app_submission)
+    # pop-up Welcome di app_main HANYA untuk akun RSA yang belum memilih nama (app_submission tidak meminta nama). Nama ini yang tampil di tooltip avatar online.
+    if str(user.get("tagging") or "").strip().upper() == "RSA" and not ss.get("rsa_nama"):
+        from welcome import dialog_welcome
+        dialog_welcome(user, indo=False, pilih_rsa=True)
 
 if __name__ == "__main__":
     main()  

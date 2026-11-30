@@ -70,6 +70,9 @@ def minta_feedback():
         # _debug(f"skip: user='{username}', tagging='{user.get('tagging')}' dikecualikan / username kosong")
         return
     rsa_terdeteksi = _rsa_dari_distributor(ss.get("_fb_distri_terakhir")) if str(user.get("tagging") or "").strip().upper() == "RSA" else ""
+    pilihan_rsa = ss.get("rsa_nama")                       # nama yang dipilih di pop-up Welcome menang atas deteksi distributor
+    if pilihan_rsa and pilihan_rsa != "Others" and pilihan_rsa in DAFTAR_RSA:
+        rsa_terdeteksi = pilihan_rsa
     if rsa_terdeteksi:
         ss["fb_nama_rsa"] = f"RSA - {rsa_terdeteksi}"      # dasar cek "sudah pernah kasih feedback" (per nama RSA di tabel)
     sudah = _sudah_kasih_feedback(username)
