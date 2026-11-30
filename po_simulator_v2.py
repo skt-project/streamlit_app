@@ -1159,14 +1159,23 @@ def summary_pivot_png_bytes(df: pd.DataFrame, kinds: list, title: str = "") -> b
     n_rows, n_cols = df.shape
     with plt.rc_context({"font.family": "sans-serif",
                          "font.sans-serif": ["Segoe UI", "Arial", "Liberation Sans", "DejaVu Sans"]}):
-        fig, ax = plt.subplots(figsize=(max(7.5, n_cols * 2.4), max(1.2, n_rows * 0.30 + 0.9)))
+        # Ukuran figure dihitung dari isi: tiap baris tinggi tetap (inci), lebar kolom ikut panjang teks,
+        # jadi berapa pun jumlah barisnya teks tidak mepet garis & judul tidak terpotong.
+        ROW_H, CHAR_W, MARGIN = 0.34, 0.082, 0.25
+        title_h = 0.55 if title else 0.15
+        col_w = [max(len(str(df.columns[j])), *(len(str(v)) for v in df.iloc[:, j])) * CHAR_W + 0.45
+                 for j in range(n_cols)]
+        tot_w, tbl_h = sum(col_w), (n_rows + 1) * ROW_H
+        fig_w, fig_h = tot_w + 2 * MARGIN, tbl_h + title_h + MARGIN
+        fig = plt.figure(figsize=(fig_w, fig_h))
+        ax = fig.add_axes([MARGIN / fig_w, MARGIN / 2 / fig_h, tot_w / fig_w, tbl_h / fig_h])
         ax.axis("off")
         if title:
-            ax.set_title(title, fontsize=11, fontweight="bold", color=INK, pad=14, loc="left")
-        tbl = ax.table(cellText=df.values.tolist(), colLabels=df.columns.tolist(), loc="upper left", cellLoc="left")
+            fig.text(MARGIN / fig_w, 1 - 0.3 / fig_h, title, fontsize=11, fontweight="bold", color=INK, va="center", ha="left")
+        tbl = ax.table(cellText=df.values.tolist(), colLabels=df.columns.tolist(), bbox=[0, 0, 1, 1], cellLoc="left")
         tbl.auto_set_font_size(False); tbl.set_fontsize(9.5)
-        tbl.auto_set_column_width(col=list(range(n_cols)))
-        tbl.scale(1, 1.6)
+        for (i, j), c in tbl.get_celld().items():
+            c.set_width(col_w[j] / tot_w); c.set_height(1 / (n_rows + 1))
         for (i, j), c in tbl.get_celld().items():
             c.set_edgecolor(GRID); c.set_linewidth(0.8)
             c.PAD = 0.04
@@ -2506,7 +2515,7 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
                 kinds.append("sub")
                 for _, r in s_grp.sort_values("SKU").iterrows():
                     _pn = str(r.get("Product Name", "") or "")
-                    rows.append({"Row Labels": f"{_ind2}{r['SKU']} - {_pn}"[:70],
+                    rows.append({"Row Labels": f"{_ind2}{r['SKU']} - {_pn}"[:95],
                                  "Sum of PO Value": r["PO Value"], "Sum of Final": r["_Final"],
                                  **_woi_cols(src.loc[[r.name]])})
                     kinds.append("item")
