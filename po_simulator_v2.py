@@ -1486,7 +1486,7 @@ def _run_po_simulation(sim_df, sku_col, qty_col, dist_col,
         _actual_si_df = get_actual_si(_dist_code) if _dist_code else pd.DataFrame()
         res_df = apply_oos_sellout_logic(res_df, _target_df, _actual_so_df, _target_si_df, _actual_si_df)
 
-        
+
 #STOP PO BB-------------------------------
         STOP_PO_BB_NORM = set(s.strip().upper() for s in STOP_PO_BB)
         sku_norm = res_df["Customer SKU Code"].astype(str).str.strip().str.upper()
@@ -2789,8 +2789,8 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
 
     # =========== LOGIC SUPPLY CONTROL FINAL QTY (kolom baru: final_qty) ===========
     # 1. Supply control TIDAK normal (STOP PO / DISCONTINUED / OOS) -> final_qty = po_qty
-    # 2. Supply control normal & remaining allocation > 0           -> final_qty = N/A (baris di-skip, tidak disimpan)
-    # 3. Supply control normal & (tidak ada allocation / alloc = 0) & po_qty > suggested -> final_qty = suggested_po_qty
+    # 2. Supply control normal & remaining allocation > 0       ->po_qty    -> final_qty = N/A (baris di-skip, tidak disimpan) => diubah tgl 30 nov jadi po_qty
+    # 3. Supply control normal & (tidak ada allocation / alloc = 0) & po_qty > suggested ->po_qty --- final_qty = suggested_po_qty => diubah tgl 30 nov jadi po_qty
     # 4. Supply control normal & (tidak ada allocation / alloc = 0) & po_qty <= suggested -> final_qty = po_qty
     is_abnormal = sc_base["status_supply"].isin(SUPPLY_CONTROL_STATUSES)  # STOP PO / DISCONTINUED / OOS
     has_allocation = sc_base["remaining_allocation"].notna() & (sc_base["remaining_allocation"] > 0)
@@ -2805,8 +2805,8 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
         ],
         [
             sc_base["po_qty"],
-            np.nan,
-            sc_base["suggested_po_qty"],
+            sc_base["po_qty"], #np.nan
+            sc_base["po_qty"],
             sc_base["po_qty"],
         ],
         default=np.nan,
