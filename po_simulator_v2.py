@@ -1486,6 +1486,15 @@ def _run_po_simulation(sim_df, sku_col, qty_col, dist_col,
         _actual_si_df = get_actual_si(_dist_code) if _dist_code else pd.DataFrame()
         res_df = apply_oos_sellout_logic(res_df, _target_df, _actual_so_df, _target_si_df, _actual_si_df)
 
+        
+#STOP PO BB-------------------------------
+        STOP_PO_BB_NORM = set(s.strip().upper() for s in STOP_PO_BB)
+        sku_norm = res_df["Customer SKU Code"].astype(str).str.strip().str.upper()
+        is_bodibreze = res_df["Product Name"].str.lower().str.contains("bodibreze", case=False, na=False)
+        is_in_allowlist = sku_norm.isin(STOP_PO_BB_NORM)
+
+        mask_stop = ~is_bodibreze & is_in_allowlist
+        res_df.loc[mask_stop, "supply_control_status_gt"] = "Stop PO"
 
 
   
@@ -1499,14 +1508,7 @@ def _run_po_simulation(sim_df, sku_col, qty_col, dist_col,
             sku_mask = res_df["Customer SKU Code"] == sku
             region_allowed = res_df["region"].str.upper().isin(allowed_up)
             res_df.loc[sku_mask & ~region_allowed, "supply_control_status_gt"] = "Stop PO"
-#STOP PO BB-------------------------------
-        STOP_PO_BB_NORM = set(s.strip().upper() for s in STOP_PO_BB)
-        sku_norm = res_df["Customer SKU Code"].astype(str).str.strip().str.upper()
-        is_bodibreze = res_df["Product Name"].str.lower().str.contains("bodibreze", case=False, na=False)
-        is_in_allowlist = sku_norm.isin(STOP_PO_BB_NORM)
 
-        mask_stop = ~is_bodibreze & is_in_allowlist
-        res_df.loc[mask_stop, "supply_control_status_gt"] = "Stop PO"
 ##-------------------------------
         sugg_mask = res_df["is_po_sku"] == False
         sc_s = res_df.get("supply_control_status_gt", pd.Series([""]*len(res_df), index=res_df.index))
