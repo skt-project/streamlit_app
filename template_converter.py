@@ -513,11 +513,23 @@ def _read_excel_cells_as_text(
         else:
             ws = wb.worksheets[int(sheet_name)]
 
+        # Files with a bloated declared dimension (e.g. A1:XFD1048576 from stray
+        # formatting) make read-only mode walk millions of empty cells. Ignore the
+        # declared size and scan only cells that actually exist.
+        try:
+            ws.reset_dimensions()
+        except Exception:
+            pass
+
         all_rows: List[List[str]] = []
         for row in ws.iter_rows():
             all_rows.append([_excel_cell_to_text(c) for c in row])
     finally:
         wb.close()
+
+    # Trailing rows with no text at all only add work downstream.
+    while all_rows and not any(all_rows[-1]):
+        all_rows.pop()
 
     if not all_rows:
         return pd.DataFrame()
@@ -729,6 +741,10 @@ def lookup_branch_info_by_store_prefix(store_code_prefix: str) -> Optional[Dict]
     if not store_code_prefix or store_code_prefix.strip() in ("", "nan"):
         return None
 
+    prefetched = _BRANCH_PREFETCH.get(store_code_prefix)
+    if prefetched is not None:
+        return dict(prefetched)
+
     client = get_bq_client()
     sql = f"""
     SELECT
@@ -755,6 +771,41 @@ def lookup_branch_info_by_store_prefix(store_code_prefix: str) -> Optional[Dict]
         "Customer Branch Code": rows[0].distributor_code or "",
         "Customer Branch Name": rows[0].distributor or "",
     }
+
+
+def _prefetch_branch_info(prefixes) -> None:
+    """Batch-load master_distributor rows for many store prefixes in one query and
+    seed the per-prefix cache used by lookup_branch_info_by_store_prefix.
+
+    Best effort: on any failure the per-prefix lookups still work on their own.
+    """
+    prefixes = sorted(p for p in prefixes if p)
+    if len(prefixes) < 2:
+        return
+    try:
+        client = get_bq_client()
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[bigquery.ArrayQueryParameter("prefixes", "STRING", prefixes)]
+        )
+        sql = f"""
+        SELECT distributor_code, distributor
+        FROM `{BQ_MASTER_DISTRIBUTOR_TABLE}`
+        WHERE distributor_code IN UNNEST(@prefixes)
+        """
+        found: Dict[str, Dict] = {}
+        for r in client.query(sql, job_config=job_config).result():
+            found.setdefault(r.distributor_code, {
+                "Customer Branch Code": r.distributor_code or "",
+                "Customer Branch Name": r.distributor or "",
+            })
+    except Exception:
+        return
+    # Prefixes found here are cheap to serve; misses fall through to the
+    # existing per-prefix path so behaviour is unchanged.
+    _BRANCH_PREFETCH.update(found)
+
+
+_BRANCH_PREFETCH: Dict[str, Dict] = {}
 
 
 # =========================
@@ -787,7 +838,8 @@ def clean_3m_daily_st(uploaded_file) -> pd.DataFrame:
     current_store_id = None
     current_store_name = None
 
-    for _, row in df.iterrows():
+    # Plain numpy rows are far faster than DataFrame.iterrows (no Series per row).
+    for row in df.to_numpy(dtype=object):
         cell0 = as_text(row[0])
 
         # Transaction header
@@ -805,7 +857,7 @@ def clean_3m_daily_st(uploaded_file) -> pd.DataFrame:
                 ).strftime("%Y-%m-%d")
                 current_store_name = as_text(match.group(3))
 
-            col7 = as_text(row[7]) if 7 in row.index else ""
+            col7 = as_text(row[7]) if len(row) > 7 else ""
             # Leave blank for unregistered stores
             current_store_id = "" if col7 in ("Not Registered", "") else col7
 
@@ -902,6 +954,11 @@ def map_3m_to_master(
     # Resolve once per unique store code (not once per row, which built a
     # pd.Series per row and was very slow on large files).
     store_codes = out["Customer Store Code"].astype(object)
+    # Warm the lookup cache with ONE BigQuery round trip for all prefixes,
+    # instead of one query per prefix.
+    _prefetch_branch_info(
+        {c[:6] for c in store_codes.unique() if c and c[:6] not in ("", "nan")}
+    )
     lookup = {code: enrich_from_bq(code) for code in store_codes.unique()}
     for col in ("Customer Name", "Customer Branch Code", "Customer Branch Name"):
         out[col] = store_codes.map(lambda code, c=col: lookup[code][c])
@@ -1162,8 +1219,13 @@ def output_file_name(dist: str, brand_label: str) -> str:
     return f"{base}_{brand_label}_{stamp}.xlsx"
 
 
+@st.cache_data(show_spinner=False, max_entries=8)
 def to_excel_bytes(df: pd.DataFrame, sheet_name: str = "Data") -> bytes:
-    """Serialize a DataFrame to Excel, writing identity fields as true Excel text."""
+    """Serialize a DataFrame to Excel, writing identity fields as true Excel text.
+
+    Cached: download buttons are rebuilt on every rerun, and writing the workbook
+    cell by cell is slow, so identical frames are serialized only once.
+    """
     buf = io.BytesIO()
     df = force_text_columns(df)
     with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
@@ -1459,6 +1521,29 @@ def _load_sheet_df(uploaded, file_key: str, sheet: Optional[str]) -> pd.DataFram
 
 
 def _compute_standard_job(
+    dist: str, brand: str, brand_prefix: str, sheet: Optional[str],
+    df: pd.DataFrame, cfg: Dict, file_key: str,
+) -> Dict:
+    """Memoised wrapper: every widget click reruns the script, and the mapping
+    (date parsing, groupby, two mapping passes) is the expensive part. Reuse the
+    last result while file, sheet, brand, config and manual picks are unchanged."""
+    job_key = f"{file_key}|{brand}|{sheet or ''}"
+    picks_prefix = f"manual_map|{job_key}|"
+    picks = tuple(sorted(
+        (k, str(v)) for k, v in st.session_state.items()
+        if isinstance(k, str) and k.startswith(picks_prefix)
+    ))
+    sig = (job_key, brand_prefix, repr(cfg), picks)
+    cache = st.session_state.setdefault("_job_cache", {})
+    hit = cache.get(job_key)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    job = _compute_standard_job_uncached(dist, brand, brand_prefix, sheet, df, cfg, file_key)
+    cache[job_key] = (sig, job)
+    return job
+
+
+def _compute_standard_job_uncached(
     dist: str, brand: str, brand_prefix: str, sheet: Optional[str],
     df: pd.DataFrame, cfg: Dict, file_key: str,
 ) -> Dict:
@@ -1820,6 +1905,7 @@ def main():
         list_distributors.clear()
         get_config.clear()
         lookup_branch_info_by_store_prefix.clear()
+        _BRANCH_PREFETCH.clear()
 
     st.button(
         "🔄 Refresh config",
