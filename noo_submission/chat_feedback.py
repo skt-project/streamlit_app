@@ -21,10 +21,12 @@ SQL_SETUP = """create table if not exists feedback_chat (
   sender_name text,
   message text not null,
   read_by_user boolean not null default false,
+  read_by_bd boolean not null default false,
   created_at timestamptz not null default now()
 );
 create index if not exists feedback_chat_fid on feedback_chat(feedback_id);
 create index if not exists feedback_chat_user on feedback_chat(user_kode);
+alter table feedback_chat add column if not exists read_by_bd boolean not null default false;
 alter table feedback_chat disable row level security;"""
 
 
@@ -75,16 +77,42 @@ def kirim(fid, user_kode: str, sender: str, nama: str, pesan: str) -> str:
     if not pesan:
         return "Message is empty."
     try:
-        r = requests.post(_url(), headers=_shared._SB_HEADERS, timeout=15, json={
+        r = requests.post(_url(), headers={**_shared._SB_HEADERS, "Prefer": "return=representation"}, timeout=15, json={
             "feedback_id": int(fid), "user_kode": user_kode, "sender": sender, "sender_name": nama,
             "message": pesan, "read_by_user": sender == "user"})
         r.raise_for_status()
+        try:
+            baru_id = r.json()[0]["id"]
+        except Exception:
+            baru_id = None
     except Exception as e:
         return _err(e)
     try:                                   # tampilkan langsung: tambahkan ke cache, tidak perlu ambil ulang seluruh tabel
-        _semua().append({"id": None, "feedback_id": str(fid), "user_kode": user_kode, "sender": sender,
+        _semua().append({"id": baru_id, "feedback_id": str(fid), "user_kode": user_kode, "sender": sender,
                          "sender_name": nama, "message": pesan, "read_by_user": sender == "user",
                          "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat()})
+    except Exception:
+        _semua.clear()
+    return ""
+
+
+def hapus_pesan(ids: list, user_kode: str = "") -> str:
+    """Hapus pesan (daftar id) atau, kalau ids kosong dan user_kode diisi, SELURUH chat user itu. -> '' kalau sukses."""
+    if not ids and not user_kode:
+        return "Nothing to delete."
+    params = {"id": f"in.({','.join(str(i) for i in ids)})"} if ids else {"user_kode": f"eq.{user_kode}"}
+    try:
+        r = requests.delete(_url(), headers={**_hdr(), "Prefer": "return=representation"}, params=params, timeout=15)
+        r.raise_for_status()
+        hasil = r.json()
+        if not hasil:
+            return "0 rows deleted (the table may have a DELETE policy / RLS restriction)."
+        gone = {str(x["id"]) for x in hasil}
+    except Exception as e:
+        return _err(e)
+    try:                                   # buang dari cache bersama supaya langsung hilang di layar
+        data = _semua()
+        data[:] = [m for m in data if str(m.get("id")) not in gone]
     except Exception:
         _semua.clear()
     return ""
@@ -322,11 +350,14 @@ def render_inbox_bd(di_dialog: bool = False):
         urut = [u for u in urut if cari.lower() in f"{u} {_distri(u)}".lower()] if cari else urut
         if ss.get("ib_pilih") not in konv and urut:
             ss["ib_pilih"] = urut[0]
+        if ss.get("ib_pilih") in konv:                      # chat yang sedang terbuka = sudah dibaca -> badge angka hilang
+            _tandai_dibuka_bd(ss["ib_pilih"], konv[ss["ib_pilih"]]["msgs"])
+            _sembunyikan_badge("ib_kanan")
         with st.container(height=520, border=False):
             for u in urut:
                 last = konv[u]["msgs"][-1]
                 pre = str(last.get("message") or "").replace("\n", " ")
-                baru = last.get("sender") == "user"
+                baru = _belum_dibuka(u, last)
                 pilih = u == ss.get("ib_pilih")
                 with st.container(key=f"ib_u_{'sel_' if pilih else 'new_' if baru else ''}{u}"):
                     st.markdown(
@@ -347,6 +378,27 @@ def render_inbox_bd(di_dialog: bool = False):
         st.markdown(f'<div class="wa-head">{_avatar(u)}<div>'
                     f'<div class="wa-nm">{_h.escape(u)}</div><div class="wa-sub">{_h.escape(_distri(u) or "-")} · {len(c["msgs"])} messages</div></div></div>',
                     unsafe_allow_html=True)
+        with st.popover(":material/delete: Delete", width="content"):
+            opsi = {f"{_waktu_pendek(m.get('created_at'))} · {'BD' if m.get('sender') == 'bd' else 'User'}: "
+                    f"{str(m.get('message') or '')[:40]}": m["id"] for m in c["msgs"] if m.get("id") is not None}
+            if opsi:
+                pil = st.multiselect("Delete selected messages", list(opsi), key=f"ib_del_pilih_{u}")
+                if st.button("Delete selected", key=f"ib_del_psn_{u}", disabled=not pil, width="stretch"):
+                    e = hapus_pesan([opsi[x] for x in pil])
+                    if e:
+                        st.error(f"Failed to delete: {e}")
+                    else:
+                        ss.pop(f"ib_del_pilih_{u}", None)
+                        _rerun(di_dialog)
+            st.divider()
+            yakin = st.checkbox("Delete the whole chat with this user", key=f"ib_del_yakin_{u}")
+            if st.button("Delete whole chat", type="primary", key=f"ib_del_all_{u}", disabled=not yakin, width="stretch"):
+                e = hapus_pesan([], u)
+                if e:
+                    st.error(f"Failed to delete: {e}")
+                else:
+                    ss.pop("ib_pilih", None)
+                    _rerun(di_dialog)
         with st.container(height=410, border=False, key="ib_msgs"):
             st.markdown(bubbles_wa(c["msgs"], u), unsafe_allow_html=True)
             # selalu turun ke pesan terakhir (saat buka chat, ganti user, atau setelah kirim)
@@ -379,15 +431,53 @@ def render_inbox_bd(di_dialog: bool = False):
 _MEMO_BARU = {}
 
 
+def _id_pesan(m) -> str:
+    return str(m.get("id") or m.get("created_at"))
+
+
+def _belum_dibuka(u: str, last: dict) -> bool:
+    """Pesan terakhir dari user DAN belum dibuka BD Support (di sesi ini, atau kolom read_by_bd di database)."""
+    if last.get("sender") != "user":
+        return False
+    return not last.get("read_by_bd") and st.session_state.get("_bd_seen", {}).get(u) != _id_pesan(last)
+
+
+def _tandai_dibuka_bd(u: str, msgs: list):
+    """Chat user `u` dibuka -> badge angka hilang. Disimpan di sesi + (kalau kolom read_by_bd ada) di database."""
+    ss = st.session_state
+    last = msgs[-1] if msgs else None
+    if not last or not _belum_dibuka(u, last):
+        return
+    ss.setdefault("_bd_seen", {})[u] = _id_pesan(last)
+    try:
+        requests.patch(_url(), headers=_hdr(), timeout=10, params={"user_kode": f"eq.{u}", "sender": "eq.user"},
+                       json={"read_by_bd": True})
+        for m in msgs:
+            if m.get("sender") == "user":
+                m["read_by_bd"] = True
+    except Exception:
+        pass
+
+
+def _sembunyikan_badge(kunci: str):
+    """Sembunyikan badge angka tombol (container ber-key `kunci`) seketika, tanpa menunggu rerun (menutup dialog tidak rerun)."""
+    st.components.v1.html("""<script>
+(function(){ try {
+  window.parent.document.querySelectorAll('.st-key-KUNCI .chat-badge').forEach(function(e){ e.style.display='none'; });
+} catch(e){} })();
+</script>""".replace("KUNCI", kunci), height=0)
+
+
 def jumlah_chat_baru() -> int:
-    """Jumlah user yang pesan terakhirnya dari user (belum dibalas BD Support). Error -> 0.
+    """Jumlah user yang pesan terakhirnya dari user dan BELUM dibuka BD Support. Error -> 0.
     Hasil di-memo per isi list chat (dipanggil di setiap rerun halaman; jangan hitung ulang ribuan pesan terus)."""
     try:
         data = _semua()
-        kunci = (id(data), len(data))
+        seen = tuple(sorted(st.session_state.get("_bd_seen", {}).items()))
+        kunci = (id(data), len(data), seen)
         if _MEMO_BARU.get("k") != kunci:
             _MEMO_BARU["k"] = kunci
-            _MEMO_BARU["v"] = sum(1 for c in _percakapan().values() if c["msgs"] and c["msgs"][-1].get("sender") == "user")
+            _MEMO_BARU["v"] = sum(1 for u, c in _percakapan().items() if c["msgs"] and _belum_dibuka(u, c["msgs"][-1]))
         return _MEMO_BARU["v"]
     except Exception:
         return 0
@@ -437,9 +527,12 @@ def _tandai_dibaca(msgs: list):
     if not ids:
         return
     try:
-        requests.patch(_url(), headers=_hdr(), timeout=10, params={"id": f"in.({','.join(ids)})"},
-                       json={"read_by_user": True})
-        _semua.clear()
+        r = requests.patch(_url(), headers=_hdr(), timeout=10, params={"id": f"in.({','.join(ids)})"},
+                           json={"read_by_user": True})
+        if r.ok:
+            for m in msgs:                  # ubah juga di cache bersama: badge langsung 0 tanpa menunggu refresh
+                if m.get("id") is not None and str(m["id"]) in ids:
+                    m["read_by_user"] = True
     except Exception:
         pass
 
@@ -508,6 +601,7 @@ def render_inbox_welcome(user: dict, kosong_msg: bool = False, tandai_baca: bool
     if baru and tandai_baca:          # hanya saat user membuka dialog Chat; Welcome tidak menghapus badge
         for t in inbox:
             _tandai_dibaca(t["msgs"])
+        _sembunyikan_badge("chat_kanan")
 
 
 def jumlah_baru(user: dict) -> int:

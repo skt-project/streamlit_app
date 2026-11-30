@@ -2063,7 +2063,15 @@ def _history_sku():
         except Exception:
             pass
         if "customer_code" in df.columns and kandidat:
-            df = df[cocok_company_code(df["customer_code"], kandidat)]
+            cocok = cocok_company_code(df["customer_code"], kandidat)
+            try:   # cadangan: nama perusahaan (kolom A sheet) = customer_name. Menangkap data yang tersimpan dengan company
+                   # code lama / salah ketik (mis. tersimpan 12SS padahal kode di sheet sekarang SSM)
+                nm = re.sub(r"\s+", " ", str(_shared.muat_distri_customer_name().get(kunci_distri, ""))).strip().upper()
+                if nm and "customer_name" in df.columns:
+                    cocok |= df["customer_name"].fillna("").astype(str).map(lambda v: re.sub(r"\s+", " ", v).strip().upper()) == nm
+            except Exception:
+                pass
+            df = df[cocok]
         else:
             df = df.iloc[0:0]
         st.caption(f"Showing data for company code {kode_user or '-'}")

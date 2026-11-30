@@ -2918,6 +2918,16 @@ def _sb_user_delete(username: str, email: str = "") -> bool:
     st.session_state["_err_del"] = f"HTTP {r.status_code}, rows={r.text[:150]}"
     return False
 
+def _sb_user_ubah_role(username: str, email: str, tagging: str) -> bool:
+    filt = {"username": f"eq.{username}"}
+    if email:
+        filt["email"] = f"eq.{email}"          # 1 kode bisa punya 2 akun: ubah hanya akun dengan email ini
+    r = requests.patch(
+        f"{SUPABASE_URL}/rest/v1/{TABLE_USER}",
+        headers={**_SB_HEADERS, "Prefer": "return=representation"},
+        params=filt, json={"tagging": tagging}, timeout=10)
+    return r.ok and len(r.json()) >= 1
+
 @st.dialog("Delete feedback", width="small")
 def _konfirmasi_hapus_feedback(fid, nama):
     st.markdown(f"Are you sure you want to delete the feedback from **{nama}**?")
@@ -3401,6 +3411,30 @@ def halaman_pengaturan():
                 _konfirmasi_hapus_user(*_peta_hapus[u_del])      # popup konfirmasi dulu sebelum benar-benar dihapus
             if pesan_del:
                 st.success(pesan_del)
+
+        # ── Ubah role akun (SPV <-> Admin): hanya akun distributor; RSA / BD Support tidak bisa diubah ──
+        st.divider()
+        st.markdown("**Change role**")
+        if pesan_role := ss.pop("_role_sukses", None):
+            st.success(pesan_role)
+        _ROLE_DB = {"Admin": "Admin Distributor", "SPV": "SPV"}
+        _peta_role = {f"{u['username']} · {u.get('email') or '-'} · {_role(u)}": u
+                      for u in users if str(u.get("tagging") or "").strip() in ("SPV", "Admin Distributor")}
+        if not _peta_role:
+            st.info("No SPV / Admin accounts available.")
+        else:
+            u_role = st.selectbox("Select user", [""] + list(_peta_role), key="set_role_user",
+                                  format_func=lambda x: x or "Select a user...")
+            role_baru = st.radio("New role", list(_ROLE_DB), horizontal=True, key="set_role_baru")
+            ada_beda = bool(u_role) and _ROLE_DB[role_baru] != str(_peta_role[u_role].get("tagging") or "").strip()
+            if st.button("Update role", type="primary", disabled=not ada_beda, key="set_role_btn"):
+                u0 = _peta_role[u_role]
+                if _sb_user_ubah_role(u0["username"], u0.get("email") or "", _ROLE_DB[role_baru]):
+                    _sb_users_list.clear()
+                    catat_riwayat("Change role", f"{u0['username']} ({u0.get('email') or '-'}): {_role(u0)} -> {role_baru}")
+                    ss["_role_sukses"] = f"'{u0['username']}' ({u0.get('email') or '-'}) is now {role_baru}."
+                    st.rerun()
+                st.error("Update failed (check Supabase RLS policy for UPDATE on users).")
 
     # ── Reset password: permintaan Forgot password dari user, admin Approve / Reject ──
     with tab_pw:
