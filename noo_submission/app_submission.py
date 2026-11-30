@@ -1,6 +1,7 @@
 
 import os
 import datetime
+import math
 import re
 import time
 
@@ -13,6 +14,7 @@ import shared as _shared
 from login_page import require_login, keluar
 from help_support import dialog_help_support
 from welcome import dialog_welcome
+from chat_feedback import dialog_chat_user, jumlah_baru
 from feedback import minta_feedback, tampilkan_feedback_jika_diminta
 from tutorial import picu_tutorial_otomatis, buka_tutorial, tampilkan_tutorial_jika_aktif
 from shared import (
@@ -62,6 +64,13 @@ PERAN_SPV_CONFIRMATION = ("SPV", "RSA", "BD_SUPPORT", "BD SUPPORT")
 def boleh_spv_confirmation(user: dict) -> bool:
     return (user or {}).get("tagging") in PERAN_SPV_CONFIRMATION
 
+# Menu "SPV Confirmation" di sidebar app_submission: hanya SPV. RSA & BD Support memakai BD & RSA NOO Check di app_main.
+# boleh_spv_confirmation() sengaja TIDAK diubah karena halaman yang sama dipakai app_main.
+PERAN_MENU_SPV = ("SPV",)
+
+def tampil_menu_spv(user: dict) -> bool:
+    return (user or {}).get("tagging") in PERAN_MENU_SPV
+
 def distributor_terkunci(user: dict):
     if (user or {}).get("tagging") in PERAN_SEMUA_DISTRIBUTOR:
         return None
@@ -71,6 +80,12 @@ def distributor_terkunci(user: dict):
     except Exception:
         info = None
     return info["distributor"] if info else ""
+
+def cocok_company_code(seri: pd.Series, kandidat: set) -> pd.Series:
+    """Baris yang Customer Code-nya = awalan brand (12 G2G / 17 NXP-BB) + salah satu company code di `kandidat`.
+    Dicocokkan PERSIS setelah awalan dibuang (bukan 'mengandung'), supaya SP tidak ikut mengambil data SPL, SM data SMxx, dst."""
+    sisa = seri.fillna("").astype(str).str.strip().str.upper().str.replace(r"^(12|17)\s*/?\s*", "", regex=True)
+    return sisa.isin({k.strip().upper() for k in kandidat if k and k.strip()})
 
 def _ingat_scroll_tabel():
     st.components.v1.html("""<script>
@@ -353,6 +368,10 @@ def cari_kemiripan(nama, alamat, kota, master, region_noo=(), nama_min=AMBANG_NA
     return (str(baris["Cust ID"]), f'{baris["Store Name"]} ({h["gabungan"][terbaik]:.0f}%)', alamat, region,
             (str(baris["distributor_skt"]), str(baris["distributor_g2g"]), str(baris["distributor_tph"])), kota_mst)
 
+# {(kunci distributor, min_porsi, id master): hasil}; master baru (refresh) -> id beda -> hitung ulang.
+# Disimpan di modul shared (bukan di file ini) supaya tidak ikut hilang kalau file ini dijalankan ulang tiap rerun.
+_MEMO_REGION = _shared.__dict__.setdefault("_MEMO_REGION_SUB", {})
+
 def region_dari_master(distributor: str, min_porsi: float = 0.05) -> tuple:
     kunci = re.sub(r"[^A-Z0-9]", "", str(distributor or "").upper())
     if not kunci:
@@ -361,6 +380,15 @@ def region_dari_master(distributor: str, min_porsi: float = 0.05) -> tuple:
         m = ambil_master_toko()
     except Exception:
         return ()
+    kunci_memo = (kunci, min_porsi, id(m))
+    if kunci_memo not in _MEMO_REGION:
+        if len(_MEMO_REGION) > 500:
+            _MEMO_REGION.clear()
+        _MEMO_REGION[kunci_memo] = _hitung_region_dari_master(m, kunci, min_porsi)
+    return _MEMO_REGION[kunci_memo]
+
+def _hitung_region_dari_master(m, kunci: str, min_porsi: float) -> tuple:
+    """Berat (regex di seluruh master x 3 kolom) -> dipanggil lewat memo di atas, bukan di setiap rerun."""
     cocok = None
     for kol in KOLOM_DIST:
         mk = m[kol].str.upper().str.replace(r"[^A-Z0-9]", "", regex=True) == kunci
@@ -1654,7 +1682,7 @@ PEMISAH_LABEL_SID = " - "   # label dropdown Store ID = "<Store ID> - <Store Nam
 def _id_dari_label(label) -> str:
     return str(label or "").split(PEMISAH_LABEL_SID, 1)[0].strip()
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_resource(ttl=600, show_spinner=False)     # tuple besar & read-only: jangan disalin/di-pickle tiap rerun
 def _opsi_store_id(distributor: str, region: tuple) -> tuple:
     master = _master_ternormalisasi()
     region_n = {r for r in (normalisasi_wilayah(x) for x in region) if r}
@@ -1699,6 +1727,28 @@ def simpan_konfirmasi_spv(baris: list) -> tuple[int, list]:
         else:
             gagal.append(f"{kode} / {nama}")
     return berhasil, gagal
+
+SPV_PER_HALAMAN = 15
+
+
+def _sinkron_baris_luar_halaman(b):
+    """Baris yang tidak dirender di halaman ini: pertahankan pilihan user (widget yang tidak dirender kehilangan state)
+    dan ambil nilainya ke dict baris supaya hitungan ringkasan & Submit tetap memakai pilihan terbaru."""
+    ss = st.session_state
+    k = _kid(b)
+    kj, ks, kt, kk = f"spv_jenis_{k}", f"spv_sid_{k}", f"spv_sidtxt_{k}", f"spv_ket_{k}"
+    for kunci in (kj, ks, kt, kk, f"spv_opsi_{k}"):
+        if kunci in ss:
+            ss[kunci] = ss[kunci]
+    jenis = ss.get(kj, b["jenis_outlet"])
+    b["jenis_outlet"] = jenis
+    if jenis == "Existing":
+        sid = ss.get(ks)
+        b["store_id_validasi"] = _id_dari_label(sid) if sid else str(ss.get(kt, "") or "").strip()
+    else:
+        b["store_id_validasi"] = ""
+    b["keterangan"] = ss.get(kk, b["keterangan"])
+
 
 @st.fragment   # ubah NOO/Existing, Store ID, Remarks hanya me-render ulang fragment ini, bukan seluruh halaman/app
 def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "pengajuan"):
@@ -1753,11 +1803,23 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
         b["region_noo"] = _cache_rg[d]
     for n, b in enumerate(semua, 1):
         b["no"] = n                      # nomor urut ulang; "id" tetap (key widget stabil)
-    isi_similarity_spv(semua, region_noo)
     ss.baris_spv = semua
     selesai = ss.get("spv_selesai", set())
     baris_tampil = [b for b in semua if b.get("tagging","") == STATUS_REVIEW
                     and not b.get("spv_confirmed") and b["id"] not in selesai]
+    # Paging: hanya SPV_PER_HALAMAN baris per halaman yang dihitung similarity-nya & dirender (supaya tidak lambat)
+    if ss.get("_spv_distri_hal") != distributor:
+        ss["_spv_distri_hal"] = distributor
+        ss["spv_halaman"] = 1
+    n_hal = max(1, math.ceil(len(baris_tampil) / SPV_PER_HALAMAN))
+    ss["spv_halaman"] = min(max(1, int(ss.get("spv_halaman", 1))), n_hal)
+    _awal = (ss["spv_halaman"] - 1) * SPV_PER_HALAMAN
+    baris_halaman = baris_tampil[_awal:_awal + SPV_PER_HALAMAN]
+    _id_halaman = {b["id"] for b in baris_halaman}
+    for b in baris_tampil:
+        if b["id"] not in _id_halaman:
+            _sinkron_baris_luar_halaman(b)
+    isi_similarity_spv(baris_halaman, region_noo)
     tempat_ringkasan = st.empty()
     
     n_sudah = len(semua) - len(baris_tampil)
@@ -1771,6 +1833,14 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
             st.info(f"No NOO outlet data for {distributor}." if distributor
                     else "No NOO outlet data to display.")
         else:
+          # Tahap 1: pilih NOO / Existing untuk semua baris (ringan, dropdown Store ID belum dimuat).
+          # Tahap 2: tombol ini memuat dropdown Store ID untuk baris Existing sekaligus (satu kali muat, bukan tiap pilihan).
+          sid_aktif = ss.setdefault("spv_sid_aktif", set())
+          belum_dimuat = [_kid(b) for b in baris_halaman
+                          if ss.get(f"spv_jenis_{_kid(b)}") == "Existing" and _kid(b) not in sid_aktif]
+          if belum_dimuat:
+              st.button(f":material/manage_search: Load Store ID dropdowns ({len(belum_dimuat)} Existing)",
+                        key="spv_muat_sid", type="primary", on_click=lambda ks=tuple(belum_dimuat): sid_aktif.update(ks))
           # tombol bulk: hanya muncul kalau ada baris Existing yang punya kode di Similarity & Store ID masih kosong
           siap_isi = [(_kid(b), str(b.get("similarity_kode", "")).strip()) for b in baris_tampil
                       if ss.get(f"spv_jenis_{_kid(b)}") == "Existing"
@@ -1791,7 +1861,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
                 kolom.markdown(komponen.html_kepala_kolom(teks, wajib, "kepala-sim" if teks.startswith("Similarity") else ""),
                                unsafe_allow_html=True)
 
-            for b in baris_tampil:
+            for b in baris_halaman:
                 k = _kid(b)
                 kunci_jenis, kunci_sid, kunci_ket = f"spv_jenis_{k}",f"spv_sid_{k}",f"spv_ket_{k}"
                 ss.setdefault(kunci_jenis, b["jenis_outlet"])
@@ -1819,7 +1889,14 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
                                                  placeholder="Pilih", label_visibility="collapsed", key=kunci_jenis)
                     # Store ID (Validation): kalau Existing -> dropdown "Store ID - Store Name" dari master (per region
                     # distributor baris ini). Yang dipakai/disimpan hanya Store ID-nya (lewat _id_dari_label).
-                    if jenis == "Existing":
+                    if jenis == "Existing" and k not in ss["spv_sid_aktif"]:
+                        # belum dimuat: pilihan Store ID lama (kalau ada) dipertahankan, kolom dikunci sementara
+                        if kunci_sid in ss:
+                            ss[kunci_sid] = ss[kunci_sid]
+                        c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed", key=f"spv_sidwait_{k}",
+                                         placeholder="Click 'Load Store ID' above", disabled=True)
+                        store_id = _id_dari_label(ss.get(kunci_sid))
+                    elif jenis == "Existing":
                         try:
                             opsi_sid = _opsi_store_id(b["distributor"], tuple(b.get("region_noo") or ()))
                         except Exception:
@@ -1833,6 +1910,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
                             store_id = c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed",
                                                         key=f"spv_sidtxt_{k}", placeholder="Isi Store ID").strip()
                     else:
+                        ss["spv_sid_aktif"].discard(k)             # kembali NOO / belum dipilih -> dropdown dimuat lagi nanti
                         c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed", key=f"spv_sidoff_{k}",
                                          placeholder="Isi jika Existing", disabled=True)
                         store_id = ""
@@ -1850,8 +1928,15 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
                             if m["store_id"]:
                                 e[IDX_STORE_ID].markdown(komponen.html_pesan_error("Store ID wajib diisi"), unsafe_allow_html=True)
 
-            st.markdown(f'<div class="teks-showing">Showing 1 – {len(baris_tampil)} of {len(baris_tampil)}</div>',
-                        unsafe_allow_html=True)
+            f_info, f_prev, f_hal, f_next = st.columns([8, 1.2, 1.2, 1.2], gap="xxsmall", vertical_alignment="center")
+            f_info.markdown(f'<div class="teks-showing">Showing {_awal + 1} – {_awal + len(baris_halaman)} of {len(baris_tampil)}</div>',
+                            unsafe_allow_html=True)
+            f_prev.button(":material/chevron_left: Prev", key="spv_hal_prev", width="stretch", disabled=ss["spv_halaman"] <= 1,
+                          on_click=lambda: ss.update(spv_halaman=ss["spv_halaman"] - 1))
+            f_hal.markdown(f'<div class="teks-showing" style="text-align:center">Page {ss["spv_halaman"]} / {n_hal}</div>',
+                           unsafe_allow_html=True)
+            f_next.button("Next :material/chevron_right:", key="spv_hal_next", width="stretch", disabled=ss["spv_halaman"] >= n_hal,
+                          on_click=lambda: ss.update(spv_halaman=ss["spv_halaman"] + 1))
 
     total      = len(semua)
     n_noo      = sum(b["jenis_outlet"] == "NOO" for b in semua)
@@ -1861,7 +1946,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
     n_lengkap  = sum(not any(_masalah_baris_spv(b).values()) for b in semua)
     tempat_ringkasan.markdown(
         komponen.html_ringkasan_spv(total,n_lengkap,n_noo,n_existing,n_belum,n_kurang_id)
-        + _css_status_spv(baris_tampil, ss.spv_tampil_error),
+        + _css_status_spv(baris_halaman, ss.spv_tampil_error),
         unsafe_allow_html=True)
 
     n_bermasalah = sum(any(_masalah_baris_spv(b).values()) for b in baris_tampil)
@@ -1978,8 +2063,7 @@ def _history_sku():
         except Exception:
             pass
         if "customer_code" in df.columns and kandidat:
-            cc = df["customer_code"].fillna("").astype(str).str.upper()
-            df = df[cc.map(lambda v: any(k in v for k in kandidat))]
+            df = df[cocok_company_code(df["customer_code"], kandidat)]
         else:
             df = df.iloc[0:0]
         st.caption(f"Showing data for company code {kode_user or '-'}")
@@ -2084,10 +2168,8 @@ def _history_noo():
             except Exception:
                 pass
             k_cc = ambil("Customer Code")
-            for kol in (k_cc, k_kode):
-                if kol and kand_cc:
-                    s = df[kol].fillna("").astype(str).str.upper()
-                    cocok |= s.map(lambda v: any(c in v for c in kand_cc))
+            if k_cc and kand_cc:
+                cocok |= cocok_company_code(df[k_cc], kand_cc)
             if k_distri and kunci_distri:
                 cocok |= df[k_distri].map(nk) == nk(kunci_distri)
         df = df[cocok]
@@ -2194,7 +2276,7 @@ def main():
                     '<div class="brand-sub">Submit and confirm NOO data.</div>',
                     unsafe_allow_html=True)
         for label, ikon, kunci in NAVIGASI:
-            if kunci == "spv" and not boleh_spv_confirmation(user):
+            if kunci == "spv" and not tampil_menu_spv(user):
                 continue                      # Admin Distributor: tombol SPV Confirmation tidak ditampilkan
             nama_tombol = f"navaktif_{kunci}" if ss.halaman_aktif == kunci else f"nav_{kunci}"
             st.button(label, icon=ikon, key=nama_tombol, on_click=tuju_halaman,
@@ -2214,6 +2296,13 @@ def main():
     with st.container(key="tutorial_kanan"):
         if st.button(":material/school: Tutorial", key="btn_tutorial", help="Step-by-step guide for this page"):
             buka_tutorial(ss.halaman_aktif)
+    # Chat: balasan BD Support atas feedback user (bulatan merah = jumlah balasan baru)
+    _n_chat = jumlah_baru(user)
+    with st.container(key="chat_kanan"):
+        if st.button(":material/chat: Chat", key="btn_chat_bd", help="Replies from BD Support to your feedback"):
+            dialog_chat_user(user)
+        if _n_chat:
+            st.markdown(f'<span class="chat-badge">{_n_chat if _n_chat < 100 else "99+"}</span>', unsafe_allow_html=True)
     tampil_welcome = not ss.get("_welcome_done")           # pop-up Welcome: sekali per login (sesudah itu tutorial / feedback boleh muncul)
     if tampil_welcome:
         ss["_welcome_done"] = True
@@ -2221,13 +2310,15 @@ def main():
         picu_tutorial_otomatis(ss.halaman_aktif)      # semua user sekali saja: intro, lalu tutorial halaman yang dibuka (bisa Skip)
   # nama + peran + menu (Log Out ada di dalam menu ini)
 
-    if ss.halaman_aktif == "spv" and not boleh_spv_confirmation(user):
+    if ss.halaman_aktif == "spv" and not tampil_menu_spv(user):
         ss.halaman_aktif = "pengajuan"        # tidak punya akses (mis. halaman aktif sisa sesi lama)
     {"pengajuan": halaman_pengajuan_noo, "spv": halaman_konfirmasi_spv,
      "history": halaman_history}[ss.halaman_aktif]()
 
     if tampil_welcome:
-        dialog_welcome(user)
+        dialog_welcome(user, indo=True)
+    elif ss.pop("_buka_help_dari_welcome", False):
+        dialog_help_support()                 # dari tombol "Buka Help & Support" di pop-up Welcome
     elif ss.get("fb_wajib"):
         tampilkan_feedback_jika_diminta()     # popup bintang setelah submit NOO / SKU Mapping sukses
     else:

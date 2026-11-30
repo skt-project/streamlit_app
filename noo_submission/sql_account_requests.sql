@@ -51,4 +51,7 @@ select indexname, indexdef from pg_indexes where schemaname = 'public' and table
 -- alter table public.users drop constraint NAMA_CONSTRAINT;
 -- drop index public.NAMA_INDEX;     -- jika berupa unique index
 
+-- 6) Alasan reject dari BD Support (Email is not valid / Not SPV / Others: catatan).
+alter table public.account_requests add column if not exists reject_reason text;
+
 notify pgrst, 'reload schema';

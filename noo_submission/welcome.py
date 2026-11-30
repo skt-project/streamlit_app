@@ -11,13 +11,13 @@ from avatar_hewan import _HEWAN_SVG, _HEWAN_URUT
 PERAN_INTERNAL = ("RSA", "BD_SUPPORT", "BD SUPPORT")      # melihat semua distributor
 
 
-def _tentukan(user: dict):
+def _tentukan(user: dict, indo: bool = False):
     """-> (judul, sub, peran, region, tampil_kode)"""
     kode = str(user.get("username", "")).strip().upper()
     tagging = user.get("tagging", "")
     if tagging in PERAN_INTERNAL:
         peran = "RSA" if tagging == "RSA" else "BD Support"
-        return (kode or peran), "All distributors", peran, "", False
+        return (kode or peran), ("Semua distributor" if indo else "All distributors"), peran, "", False
     try:
         info = _shared.muat_distri_code_map().get(kode)
     except Exception:
@@ -25,8 +25,9 @@ def _tentukan(user: dict):
     distri = info["distributor"] if info else ""
     peran = "SPV" if tagging == "SPV" else "Admin"
     region = (_shared.region_grup(distri) if distri else "") or _shared.region_dari_kode(kode)
-    sub = "" if distri else f"Code {kode} is not linked to an active distributor yet."
-    return (distri or "Your account"), sub, peran, region, True
+    sub = "" if distri else (f"Kode {kode} belum terhubung ke distributor aktif." if indo
+                             else f"Code {kode} is not linked to an active distributor yet.")
+    return (distri or ("Akun kamu" if indo else "Your account")), sub, peran, region, True
 
 
 def _hewan_besar() -> str:
@@ -51,17 +52,34 @@ _IKON = {
 }
 
 
+_IKON_BANTUAN = ('<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#b45309" stroke-width="2" stroke-linecap="round" '
+                 'stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.5" r=".6" fill="#b45309"/></svg>')
+
+
+def _catatan(indo: bool) -> str:
+    if indo:
+        return ("<b>Menemukan error atau butuh bantuan?</b> Hubungi admin lewat <b>Help &amp; Support</b>: jelaskan masalahnya "
+                "dan lampirkan screenshot. Jangan kirim lewat WhatsApp.")
+    return ("<b>Found an error or need help?</b> Please contact the admin through <b>Help &amp; Support</b>: describe the issue "
+            "and attach a screenshot. Please do not send it via WhatsApp.")
+
+
 @st.dialog(" ", width="small")
-def dialog_welcome(user: dict):
+def dialog_welcome(user: dict, indo: bool = False):
+    """indo=True (app_submission): teks Bahasa Indonesia + tombol yang membuka Help & Support."""
     kode = str(user.get("username", "")).strip().upper()
-    judul, sub, peran, region, tampil_kode = _tentukan(user)
+    judul, sub, peran, region, tampil_kode = _tentukan(user, indo)
     hewan = _hewan_besar()
     hati = "".join(f'<span class="wl-love" style="left:{x}%;animation-delay:{d}s;--u:{u}px">{_HATI.format(u=u, w=w)}</span>'
                    for x, d, u, w in ((14, 0.0, 15, "#f9a8b8"), (30, 1.1, 11, "#fb7185"), (66, 0.5, 13, "#f9a8b8"),
                                       (84, 1.6, 16, "#fb7185"), (50, 2.2, 11, "#f9a8b8")))
     chips = "".join(f'<span class="wl-chip">{_h.escape(t)}</span>' for t in
-                    ([f"Code {kode}"] if (kode and tampil_kode) else []) + [peran] + ([region] if region else []))
-    if peran == "Admin":
+                    ([f"{'Kode' if indo else 'Code'} {kode}"] if (kode and tampil_kode) else []) + [peran] + ([region] if region else []))
+    if indo:
+        info = {"Admin": "Ajukan NOO &amp; SKU Mapping dan pantau pengajuanmu di History.",
+                "SPV": "Ajukan NOO &amp; SKU Mapping, konfirmasi tipe outlet, dan pantau semuanya di History."}.get(
+            peran, "Validasi toko, kelola SKU Mapping, dan ikuti prosesnya di semua distributor.")
+    elif peran == "Admin":
         info = "Submit NOO &amp; SKU Mapping and track your submissions in History."
     elif peran == "SPV":
         info = "Submit NOO &amp; SKU Mapping, confirm outlet types, and track everything in History."
@@ -92,6 +110,14 @@ def dialog_welcome(user: dict):
 .wl-chips{ display:flex; justify-content:center; flex-wrap:wrap; gap:6px; margin:10px 0 8px; }
 .wl-chip{ font-size:11.5px; font-weight:700; padding:3px 12px; border-radius:99px; background:#f1e7da; color:#6b4a2f; }
 .wl-info{ font-size:13px; color:#7a6a5d; line-height:1.55; margin:2px 10px 14px; }
+.wl-note{ display:flex; gap:10px; align-items:flex-start; text-align:left; margin:0 6px 14px; padding:10px 14px; border-radius:14px;
+          background:#fff6e5; border:1px solid #f6d9a0; font-size:12.5px; line-height:1.5; color:#6b4a2f; }
+.wl-note svg{ flex:none; margin-top:1px; }
+.wl-note b{ color:#92400e; }
+.st-key-btn_welcome_help button{ height:40px; border-radius:99px !important; background:#fff6e5 !important; border:1px solid #f6d9a0 !important;
+  box-shadow:none !important; margin:-4px 0 12px; }
+.st-key-btn_welcome_help button p{ color:#b45309 !important; font-size:13px !important; font-weight:700 !important; }
+.st-key-btn_welcome_help button:hover{ background:#ffedc7 !important; border-color:#efc878 !important; }
 /* tombol Get Started: pil cokelat tua + panah */
 .st-key-btn_welcome_mulai button{ height:54px; border-radius:99px !important; background:#4a3426 !important; border:0 !important;
   box-shadow:0 12px 24px rgba(74,52,38,.30); }
@@ -100,7 +126,7 @@ def dialog_welcome(user: dict):
 </style>""", unsafe_allow_html=True)
     st.markdown(
         '<div class="wl-card">'
-        '<div class="wl-hi">Welcome back,</div>'
+        f'<div class="wl-hi">{"Selamat datang kembali," if indo else "Welcome back,"}</div>'
         f'<div class="wl-name">{_h.escape(judul)}</div>'
         + (f'<div class="wl-sub">{_h.escape(sub)}</div>' if sub else '') +
         '<div class="wl-stage">'
@@ -115,6 +141,18 @@ def dialog_welcome(user: dict):
         '<svg class="wl-squig" style="left:22%;bottom:4px" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#f5c518" stroke-width="3.5" stroke-linecap="round">'
         '<path d="M4 3a9 9 0 0 0 0 14"/></svg>'
         '</div>'
-        f'<div class="wl-chips">{chips}</div><div class="wl-info">{info}</div></div>', unsafe_allow_html=True)
-    if st.button("Get Started  →", type="primary", width="stretch", key="btn_welcome_mulai"):
+        f'<div class="wl-chips">{chips}</div><div class="wl-info">{info}</div>'
+        f'<div class="wl-note">{_IKON_BANTUAN}<div>{_catatan(indo)}</div></div></div>',
+        unsafe_allow_html=True)
+    if indo and st.button(":material/support_agent: Buka Help & Support", key="btn_welcome_help", width="stretch"):
+        st.session_state["_buka_help_dari_welcome"] = True       # app_submission membuka dialog Help & Support setelah ini
+        st.session_state.pop("_chat_inbox", None)
+        st.rerun()
+    try:
+        from chat_feedback import render_inbox_welcome      # balasan BD Support atas feedback user (jika ada)
+        render_inbox_welcome(user)
+    except Exception:
+        pass
+    if st.button("Mulai  →" if indo else "Get Started  →", type="primary", width="stretch", key="btn_welcome_mulai"):
+        st.session_state.pop("_chat_inbox", None)
         st.rerun()

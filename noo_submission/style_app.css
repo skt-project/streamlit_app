@@ -1137,3 +1137,55 @@ body div[data-baseweb="popover"] li,
 body div[data-baseweb="popover"] li * {
     font-size: 0.78rem !important;
 }
+
+/* tombol Chat: pil hijau ter-highlight di kiri tombol Tutorial, sejajar; bulatan merah di atasnya = jumlah balasan baru */
+.st-key-chat_kanan {
+  position: fixed !important; top: 14px !important; right: 400px !important;
+  width: fit-content !important; height: 30px !important; z-index: 1000000 !important; gap: 0 !important;
+}
+.st-key-chat_kanan [data-testid="stElementContainer"] { margin: 0 !important; }
+.st-key-chat_kanan [data-testid="stElementContainer"]:has(.chat-badge) { position: static !important; height: 0 !important; min-height: 0 !important; }
+.st-key-chat_kanan button {
+  background: #e9f8ef !important; border: 1px solid #bfe6cd !important; border-radius: 16px !important;
+  padding: 0 14px !important; height: 30px !important; min-height: 30px !important;
+  box-shadow: 0 2px 6px rgba(22,128,60,.15) !important;
+}
+.st-key-chat_kanan button p { color: #16803c !important; font-weight: 700 !important; font-size: 12px !important; }
+.st-key-chat_kanan button:hover { background: #d7f1e1 !important; border-color: #a6dcb9 !important; }
+.chat-badge {
+  position: absolute; top: -8px; right: -8px; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 99px; background: #e8202a; color: #fff; font-size: 11px; font-weight: 800; line-height: 17px; text-align: center;
+  border: 2px solid #fff; box-shadow: 0 2px 6px rgba(232,32,42,.45); pointer-events: none; z-index: 2;
+  animation: chatPing 1.6s ease-in-out infinite;
+}
+@keyframes chatPing { 0%,100% { transform: scale(1) } 50% { transform: scale(1.18) } }
+
+/* BD Support (app_main): tombol Chat di kanan atas, gaya sama dengan .st-key-chat_kanan */
+.st-key-ib_kanan {
+  position: fixed !important; top: 14px !important; right: 230px !important;
+  width: fit-content !important; height: 30px !important; z-index: 1000000 !important; gap: 0 !important;
+}
+.st-key-ib_kanan [data-testid="stElementContainer"] { margin: 0 !important; }
+.st-key-ib_kanan [data-testid="stElementContainer"]:has(.chat-badge) { position: static !important; height: 0 !important; min-height: 0 !important; }
+.st-key-ib_kanan button {
+  background: #e9f8ef !important; border: 1px solid #bfe6cd !important; border-radius: 16px !important;
+  padding: 0 14px !important; height: 30px !important; min-height: 30px !important;
+  box-shadow: 0 2px 6px rgba(22,128,60,.15) !important;
+}
+.st-key-ib_kanan button p { color: #16803c !important; font-weight: 700 !important; font-size: 12px !important; }
+.st-key-ib_kanan button:hover { background: #d7f1e1 !important; border-color: #a6dcb9 !important; }
+
+/* BD Support: lonceng notifikasi (kiri tombol Chat), badge merah = jumlah permintaan menunggu */
+.st-key-notif_kanan {
+  position: fixed !important; top: 14px !important; right: 330px !important;
+  width: fit-content !important; height: 30px !important; z-index: 1000000 !important; gap: 0 !important;
+}
+.st-key-notif_kanan [data-testid="stElementContainer"] { margin: 0 !important; }
+.st-key-notif_kanan [data-testid="stElementContainer"]:has(.chat-badge) { position: static !important; height: 0 !important; min-height: 0 !important; }
+.st-key-notif_kanan button {
+  background: #fff6e5 !important; border: 1px solid #f6d9a0 !important; border-radius: 16px !important;
+  padding: 0 14px !important; height: 30px !important; min-height: 30px !important;
+  box-shadow: 0 2px 6px rgba(217,119,6,.15) !important;
+}
+.st-key-notif_kanan button p { color: #b45309 !important; font-weight: 700 !important; font-size: 12px !important; }
+.st-key-notif_kanan button:hover { background: #ffedc7 !important; border-color: #efc878 !important; }

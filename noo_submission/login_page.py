@@ -74,7 +74,8 @@ def _cari_user(**filter_eq) -> list:
 TABLE_REQ = "account_requests"
 TIPE_SIGNUP, TIPE_PASSWORD = "signup_approval", "password_approval"
 MAKS_AKUN_PER_KODE = 2
-STATUS_AKTIF, STATUS_PENDING = "active", "pending"       # STATUS_AKTIF: hasil do_signup (akun langsung aktif)
+ALASAN_TOLAK = ["Email is not valid", "Not SPV", "Others"]       # pilihan alasan reject dari BD Support
+STATUS_AKTIF, STATUS_PENDING, STATUS_REJECTED = "active", "pending", "rejected"       # STATUS_AKTIF: hasil do_signup (akun langsung aktif)
 
 
 def _get_req(params: dict) -> list:
@@ -103,7 +104,23 @@ def signup_daftar_pending() -> list:
                      "status": f"eq.{STATUS_PENDING}", "order": "created_at.asc"})
 
 
-def signup_putuskan(req_id, setuju: bool, oleh: str = ""):
+def gabung_alasan(pilihan: str, catatan: str = "") -> str:
+    """Alasan reject yang disimpan: 'Others' ditulis 'Others: <catatan>'."""
+    catatan = (catatan or "").strip()
+    return f"Others: {catatan}" if pilihan == "Others" and catatan else pilihan
+
+
+def signup_ditolak_terakhir(username: str, password: str):
+    """Permintaan akun ke-2 TERBARU yang ditolak untuk username ini dan password-nya cocok, atau None."""
+    for x in _get_req({"select": "password_hash,reject_reason,decided_at", "type": f"eq.{TIPE_SIGNUP}",
+                       "username": f"eq.{username}", "status": f"eq.{STATUS_REJECTED}",
+                       "order": "decided_at.desc", "limit": 5}):
+        if x.get("password_hash") and bcrypt.checkpw(password.encode(), x["password_hash"].encode()):
+            return x
+    return None
+
+
+def signup_putuskan(req_id, setuju: bool, oleh: str = "", alasan: str = ""):
     """Approve -> akun dibuat di tabel users, permintaan ditandai approved. Reject -> ditandai rejected (slot kosong lagi).
     Mengembalikan (berhasil, pesan_error)."""
     baris = _get_req({"select": "username,email,tagging,password_hash", "id": f"eq.{req_id}"})
@@ -120,7 +137,7 @@ def signup_putuskan(req_id, setuju: bool, oleh: str = ""):
                 err += (" -> the UNIQUE constraint on users.username must be dropped so one code can have 2 accounts "
                         "(see sql_account_requests.sql).")
             return False, err
-    return reset_ubah_status(req_id, "approved" if setuju else "rejected", oleh), ""
+    return reset_ubah_status(req_id, "approved" if setuju else "rejected", oleh, alasan), ""
 
 
 # ---------------------------------------------------------------------- CSS
@@ -459,6 +476,10 @@ def do_login(username: str, password: str):
         if any(bcrypt.checkpw(password.encode(), x["password_hash"].encode()) for x in _signup_pending_kode(uname)):
             raise ValueError("Akun kamu masih menunggu persetujuan admin (Waiting approval). "
                              "Silakan login setelah disetujui.")
+        ditolak = signup_ditolak_terakhir(uname, password)
+        if ditolak:
+            raise ValueError("Pendaftaran akun kamu ditolak oleh BD Support. Alasan: "
+                             f"{ditolak.get('reject_reason') or '-'}. Silakan daftar ulang (Sign Up) dengan data yang benar.")
         raise ValueError("Username atau password salah.")
     st.session_state.user = {"username": cocok["username"], "email": cocok["email"], "tagging": cocok["tagging"]}
 
@@ -570,7 +591,7 @@ def reset_cari_permintaan(username: str):
     r = requests.get(
         f"{SUPABASE_URL}/rest/v1/{TABLE_RESET}",
         headers={**_SB_HEADERS, "Prefer": ""},
-        params={"select": "id,username,status,created_at", "type": f"eq.{TIPE_PASSWORD}", "username": f"eq.{username}",
+        params={"select": "id,username,status,created_at,reject_reason", "type": f"eq.{TIPE_PASSWORD}", "username": f"eq.{username}",
                 "status": f"neq.{RESET_DONE}", "order": "created_at.desc", "limit": 1}, timeout=10)
     r.raise_for_status()
     rows = r.json()
@@ -594,10 +615,12 @@ def reset_daftar(status: str = RESET_PENDING) -> list:
     return r.json()
 
 
-def reset_ubah_status(req_id, status: str, oleh: str = "") -> bool:
+def reset_ubah_status(req_id, status: str, oleh: str = "", alasan: str = "") -> bool:
     patch = {"status": status}
     if status in (RESET_APPROVED, RESET_REJECTED):
         patch.update({"decided_by": oleh, "decided_at": datetime.datetime.now(datetime.timezone.utc).isoformat()})
+    if status == RESET_REJECTED:
+        patch["reject_reason"] = alasan or None
     r = requests.patch(
         f"{SUPABASE_URL}/rest/v1/{TABLE_RESET}",
         headers={**_SB_HEADERS, "Prefer": "return=representation"},
@@ -759,6 +782,7 @@ def tampil_reset_password():
         if status == RESET_REJECTED:
             st.markdown(_svg_status("no"), unsafe_allow_html=True)
             _judul("Request declined", "The admin declined your reset request. Please contact the admin for help.")
+            st.error(f"Reason: {req.get('reject_reason') or '-'}")
             if st.button("Send a new request", type="primary", width="stretch", key="reset_ulang"):
                 reset_ubah_status(req["id"], RESET_DONE)       # tutup yang ditolak, user boleh mengajukan lagi
                 ss.reset_view = "forgot"

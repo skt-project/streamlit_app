@@ -10,9 +10,11 @@ import pandas as pd
 import bcrypt
 import requests
 import shared as _shared
+import html as _html_notif
 import streamlit as st
 import komponen
 from noo_grid import noo_grid
+from chat_feedback import dialog_chat_bd, hitung_balasan, PERAN_BALAS, dialog_inbox_bd, jumlah_chat_baru
 from feedback import TABLE_FEEDBACK, KOLOM_USER as KOLOM_FB_USER
 from shared import (
     # Constants
@@ -708,7 +710,7 @@ def tab_noo():
         tempat_unduh = b2.empty()      # diisi setelah hasil filter dihitung
         b3.button("Save changes", type="primary", width="stretch", key="tombol_simpan",
                   on_click=simpan_perubahan)
-        opsi_ukuran = [10, 15, 25, 50]
+        opsi_ukuran = [10, 15, 25, 50, 100, 200]
         b4.selectbox("Rows per page", opsi_ukuran,
                      index=opsi_ukuran.index(ss.ukuran_halaman) if ss.ukuran_halaman in opsi_ukuran else 1,
                      format_func=lambda v: f"{v} rows / page", key="atur_ukuran_halaman",
@@ -1835,6 +1837,9 @@ _HASIL_FB_CSS = """<style>
 .rf-quote{margin-top:6px;padding:8px 12px;background:#faf8fc;border-left:3px solid #ff4f8b;border-radius:0 10px 10px 0;
   font-size:12px;line-height:1.45;color:#4a4560;white-space:pre-wrap;overflow-wrap:anywhere}
 [class*="st-key-hf_row_"]{position:relative}
+[class*="st-key-hf_chat_"]{position:absolute;bottom:26px;right:62px;width:auto !important;z-index:2}
+[class*="st-key-hf_chat_"] button{min-height:30px;padding:2px 12px;border:1px solid #f3dfe8;background:#fff;color:#c2556f;font-size:12px}
+[class*="st-key-hf_chat_"] button:hover{background:#fff0f5;border-color:#ff4f8b;color:#e8202a}
 [class*="st-key-hf_del_"]{position:absolute;bottom:26px;right:14px;width:auto !important;z-index:2}
 [class*="st-key-hf_del_"] button{min-height:30px;padding:2px 8px;border:1px solid #f3dfe8;background:#fff;color:#c2556f}
 [class*="st-key-hf_del_"] button:hover{background:#fff0f5;border-color:#ff4f8b;color:#e8202a}
@@ -2166,6 +2171,8 @@ def tab_hasil_feedback():
     semua_daftar = sorted(data + lama_tutorial, key=lambda x: str(x.get("created_at") or ""), reverse=True)
     tampil = [x for x in semua_daftar if _cocok(x)]
     bisa_hapus = (ss.get("user") or {}).get("tagging") in ("RSA", "BD SUPPORT", "BD_SUPPORT")
+    bisa_balas = (ss.get("user") or {}).get("tagging") in PERAN_BALAS
+    _chat_counts = hitung_balasan() if bisa_balas else {}
     n_hal = max(1, math.ceil(len(tampil) / _HASIL_FB_PER_HAL))
     ss.hf_halaman = min(max(1, ss.hf_halaman), n_hal)
     awal = (ss.hf_halaman - 1) * _HASIL_FB_PER_HAL
@@ -2188,6 +2195,9 @@ def tab_hasil_feedback():
         if x.get("other_feedback"):
             chips += f'<span class="rf-chip">Other: {_html.escape(str(x["other_feedback"]))}</span>'
         fid = x.get("id")
+        n_chat = _chat_counts.get(fid, 0)
+        if n_chat:
+            chips += f'<span class="rf-chip" style="background:#e8f7ee;color:#16803c">💬 {n_chat} message{"s" if n_chat > 1 else ""}</span>'
         with st.container(key=f"hf_row_{fid}" if fid is not None else None):
           st.markdown(
             f'<div class="rf-item"><div class="rf-av" style="background:{warna}">{_hewan_avatar(kode)}</div>'
@@ -2202,6 +2212,9 @@ def tab_hasil_feedback():
           if fid is not None and bisa_hapus:
             if st.button(":material/delete:", key=f"hf_del_{fid}", help="Delete this feedback"):
                 _konfirmasi_hapus_feedback(fid, kode)
+          if fid is not None and bisa_balas:
+            if st.button(":material/chat: Reply", key=f"hf_chat_{fid}", help="Reply to this feedback"):
+                dialog_chat_bd(fid, str(x.get(KOLOM_FB_USER) or "").strip(), str(x.get("keterangan") or ""), r)
 
     with st.container(key="fb_footer"):              # CSS yang sama dengan pagination Help & Support (1 baris, tombol kecil)
         b0, b1, b2, b3 = st.columns([10, 1, 1, 1], gap="xxsmall", vertical_alignment="center")
@@ -3320,6 +3333,28 @@ def halaman_pengaturan():
             return ""
         lingkaran = "❶❷❸❹❺❻❼❽❾❿"
         return f" :red[{lingkaran[n - 1]}]" if n <= 10 else f" :red[({n})]"
+    @st.dialog("Reject request")
+    def _dialog_tolak(jenis: str, req_id, uname: str, email: str):
+        """BD Support wajib memilih alasan; alasan ini muncul di layar user (Forgot password / login Sign Up)."""
+        from login_page import ALASAN_TOLAK, gabung_alasan
+        st.write(f"Reject **{str(uname).upper()}** ({email or '-'})?")
+        pilih = st.radio("Reason", ALASAN_TOLAK, key=f"tolak_alasan_{jenis}_{req_id}")
+        note = st.text_input("Note", placeholder="Write the reason...", key=f"tolak_note_{jenis}_{req_id}") if pilih == "Others" else ""
+        if st.button("Confirm reject", type="primary", width="stretch", key=f"tolak_ok_{jenis}_{req_id}"):
+            if pilih == "Others" and not note.strip():
+                st.error("Please write a note for 'Others'.")
+                return
+            alasan = gabung_alasan(pilih, note)
+            if jenis == "pw":
+                ok, err = reset_ubah_status(req_id, RESET_REJECTED, me.get("username", ""), alasan), ""
+            else:
+                ok, err = signup_putuskan(req_id, False, me.get("username", ""), alasan)
+            if ok:
+                catat_riwayat("Reject reset password" if jenis == "pw" else "Reject sign-up", f"{uname} ({alasan})")
+                ss["_pw_sukses" if jenis == "pw" else "_su_sukses"] = f"Rejected '{uname}'. Reason: {alasan}"
+                st.rerun()
+            st.error(f"Failed: {err or 'check Supabase RLS policy / reject_reason column (see sql_account_requests.sql)'}")
+
     label_pw = ":material/key: Reset password" + _bulatan(len(antrian_reset))
     label_su = ":material/how_to_reg: Sign-up approval" + _bulatan(len(antrian_su))
     tab_add, tab_del, tab_pw, tab_su, tab_riw = st.tabs([":material/person_add: Add user", ":material/delete: Delete user",
@@ -3445,11 +3480,7 @@ div[class*="st-key-rq_ok_"] button[data-testid="stBaseButton-primary"]:hover,[cl
                         st.rerun()
                     st.error("Approve failed (check Supabase RLS policy for UPDATE).")
                 if klik_no:
-                    if reset_ubah_status(q["id"], RESET_REJECTED, me.get("username", "")):
-                        catat_riwayat("Reject reset password", q["username"])
-                        ss["_pw_sukses"] = f"Request from '{q['username']}' rejected."
-                        st.rerun()
-                    st.error("Reject failed (check Supabase RLS policy for UPDATE).")
+                    _dialog_tolak("pw", q["id"], q["username"], q.get("email"))
 
     # ── Sign-up approval: akun ke-2 (SPV) untuk kode yang sudah terdaftar ──
     with tab_su:
@@ -3486,12 +3517,13 @@ div[class*="st-key-rq_ok_"] button[data-testid="stBaseButton-primary"]:hover,[cl
                 with c_btn.container(horizontal=True, horizontal_alignment="right", gap="small"):
                     ok_su = st.button(":material/check: Approve", type="primary", key=f"rq_ok_su{i}", width="content")
                     no_su = st.button(":material/close: Reject", key=f"rq_no_su{i}", width="content")
-                if ok_su or no_su:
-                    _ok_su, _err_su = signup_putuskan(q["id"], bool(ok_su), me.get("username", ""))
+                if no_su:
+                    _dialog_tolak("su", q["id"], q["username"], q.get("email"))
+                if ok_su:
+                    _ok_su, _err_su = signup_putuskan(q["id"], True, me.get("username", ""))
                     if _ok_su:
-                        catat_riwayat("Approve sign-up" if ok_su else "Reject sign-up", q["username"])
-                        ss["_su_sukses"] = (f"Approved. {q['username']} ({q.get('email')}) can now log in." if ok_su
-                                            else f"Rejected. Pending account {q['username']} ({q.get('email')}) was not created.")
+                        catat_riwayat("Approve sign-up", q["username"])
+                        ss["_su_sukses"] = f"Approved. {q['username']} ({q.get('email')}) can now log in."
                         st.rerun()
                     st.error(f"Failed: {_err_su or 'check Supabase RLS policy on account_requests / users'}")
 
@@ -3502,6 +3534,85 @@ div[class*="st-key-rq_ok_"] button[data-testid="stBaseButton-primary"]:hover,[cl
 # ═════════════════════════════════════════════════════════════════════════════
 # MAIN
 # ═════════════════════════════════════════════════════════════════════════════
+
+# ═══════════════════════════════════════
+# NOTIFIKASI BD SUPPORT (ikon lonceng kanan atas)
+# ═══════════════════════════════════════
+@swr_cache(ttl=30)      # stale-while-revalidate: refresh di latar belakang, halaman tidak menunggu
+def _data_notifikasi() -> dict:
+    """Permintaan yang menunggu BD Support: signup approval (akun ke-2 SPV), reset password, tiket Help & Support (In Progress)."""
+    from login_page import reset_daftar, signup_daftar_pending
+    out = {"signup": [], "reset": [], "help": []}
+    try:
+        out["signup"] = [{"user": str(x.get("username") or ""), "info": str(x.get("email") or ""), "waktu": x.get("created_at")}
+                         for x in signup_daftar_pending()]
+    except Exception:
+        pass
+    try:
+        out["reset"] = [{"user": str(x.get("username") or ""), "info": str(x.get("email") or ""), "waktu": x.get("created_at")}
+                        for x in reset_daftar()]
+    except Exception:
+        pass
+    try:
+        df = ambil_semua_tiket_help()
+        for _, r in df.iterrows():
+            if _status_fb(r.get("status")) == "In Progress":
+                out["help"].append({"user": str(r.get("username") or "").upper(), "info": str(r.get("title") or "").strip(),
+                                    "waktu": r.get("generated_at")})
+    except Exception:
+        pass
+    for v in out.values():
+        v.sort(key=lambda x: str(x.get("waktu") or ""), reverse=True)
+    return out
+
+
+def _jumlah_notifikasi() -> int:
+    return sum(len(v) for v in _data_notifikasi().values())
+
+
+def _buka_help_support():
+    ss = st.session_state
+    ss.halaman_aktif = "dashboard"
+    ss["dash_view_pilih"] = ":material/chat: Help & Support"
+    ss["_dash_view_terakhir"] = ":material/chat: Help & Support"
+
+
+@st.dialog("Notifications", width="medium")
+def dialog_notifikasi():
+    d = _data_notifikasi()
+    if st.button(":material/refresh: Refresh", key="notif_refresh"):
+        _data_notifikasi.clear()
+        st.rerun(scope="fragment")
+
+    def _wkt(ts):
+        try:
+            w = pd.to_datetime(ts, utc=True).tz_convert(ZONA_WAKTU)
+            return f"{w.strftime('%b')} {w.day} • {w.strftime('%H:%M')}"
+        except Exception:
+            return ""
+
+    bagian = (("signup", ":material/how_to_reg:", "Signup approval", "Open Settings", lambda: tuju_halaman("pengaturan")),
+              ("reset",  ":material/lock_reset:", "Password reset",  "Open Settings", lambda: tuju_halaman("pengaturan")),
+              ("help",   ":material/chat:",       "Help & Support",  "Open Help & Support", _buka_help_support))
+    ada = False
+    for kunci, ikon, judul, label_btn, aksi in bagian:
+        daftar = d.get(kunci, [])
+        if not daftar:
+            continue
+        ada = True
+        st.markdown(f"**{ikon} {judul}** — {len(daftar)} waiting")
+        for x in daftar[:6]:
+            st.markdown(f'<div style="padding:6px 12px;margin:3px 0;background:#faf8fc;border-left:3px solid #ff4f8b;'
+                        f'border-radius:0 10px 10px 0;font-size:13px"><b>{_html_notif.escape(x["user"] or "-")}</b>'
+                        f' <span style="color:#8a8499">· {_wkt(x["waktu"])}</span>'
+                        + (f'<br><span style="color:#4a4560">{_html_notif.escape(x["info"][:90])}</span>' if x["info"] else "")
+                        + '</div>', unsafe_allow_html=True)
+        if len(daftar) > 6:
+            st.caption(f"+ {len(daftar) - 6} more")
+        st.button(label_btn, key=f"notif_go_{kunci}", on_click=aksi)
+    if not ada:
+        st.info("Nothing waiting. All caught up!")
+
 
 def main():
     st.set_page_config(page_title="Store Validation", page_icon=":material/storefront:", layout="wide")
@@ -3540,6 +3651,25 @@ def main():
         st.toast(ss.pop("pesan_toast"), icon=ss.pop("pesan_toast_icon",":material/check_circle:"))
 
     user = ss.get("user", {})
+    if user.get("tagging") in PERAN_BALAS:          # lonceng notifikasi: signup approval / reset password / Help & Support
+        from chat_feedback import _semua as _data_chat
+        _shared.prewarm(_data_notifikasi, _data_chat)   # fetch awal di latar belakang
+        _n_notif = _jumlah_notifikasi()
+        if _n_notif > ss.get("_notif_terakhir", _n_notif):
+            st.toast(f"{_n_notif - ss['_notif_terakhir']} new request(s) waiting", icon=":material/notifications:")
+        ss["_notif_terakhir"] = _n_notif
+        with st.container(key="notif_kanan"):
+            if st.button(":material/notifications: Alerts", key="notif_open", help="Signup approvals, password resets, Help & Support"):
+                dialog_notifikasi()
+            if _n_notif:
+                st.markdown(f'<span class="chat-badge">{_n_notif if _n_notif < 100 else "99+"}</span>', unsafe_allow_html=True)
+    if user.get("tagging") in PERAN_BALAS:          # ikon chat kanan atas (bulatan merah = chat baru dari user), hanya BD Support
+        _n_baru = jumlah_chat_baru()
+        with st.container(key="ib_kanan"):
+            if st.button(":material/chat: Chat", key="ib_open", help="Chats with users"):
+                dialog_inbox_bd()
+            if _n_baru:
+                st.markdown(f'<span class="chat-badge">{_n_baru if _n_baru < 100 else "99+"}</span>', unsafe_allow_html=True)
     tampil_welcome = not ss.get("_welcome_done")           # pop-up Welcome: sekali per login (semua peran)
     if tampil_welcome:
         ss["_welcome_done"] = True
@@ -3588,9 +3718,7 @@ def main():
             "pengaturan": halaman_pengaturan,
         }[ss.halaman_aktif]()
 
-    if tampil_welcome:
-        from welcome import dialog_welcome
-        dialog_welcome(user)
+    # pop-up Welcome tidak dipakai di app_main (hanya di app_submission)
 
 if __name__ == "__main__":
     main()  
