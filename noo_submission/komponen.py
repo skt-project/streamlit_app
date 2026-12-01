@@ -47,6 +47,7 @@ def html_kpi_validasi(df) -> str:
         return round(n * 100 / total) if total else 0
 
     n_generate, n_review, n_existing = hitung("Generate ID"), hitung("Need Review"), hitung("Existing")
+    n_dms, n_basis = hitung("DMS Done"), hitung("DMS & Basis Done")
 
     def kartu(kelas: str, ikon: str, label: str, nilai: int, badge: bool = True) -> str:
         small = f"<small>({persen(nilai)}%)</small>" if badge else ""
@@ -54,11 +55,13 @@ def html_kpi_validasi(df) -> str:
                 f'<div><div class="kpi-label">{label}</div>'
                 f'<div class="kpi-nilai">{nilai:,} {small}</div></div></div>')
 
-    return ('<div class="grid-kpi">'
+    return ('<div class="grid-kpi kpi-6">'
             + kartu("", ":material/storefront:", "Total Stores", total, badge=False)
             + kartu("hijau", ":material/check:", "Generate ID (Success)", n_generate)
             + kartu("merah", ":material/warning:", "Need Review", n_review)
             + kartu("kuning", ":material/push_pin:", "Existing", n_existing)
+            + kartu("biru", ":material/cloud_done:", "DMS Done", n_dms)
+            + kartu("ungu", ":material/verified:", "DMS &amp; Basis Done", n_basis)
             + "</div>")
  
 

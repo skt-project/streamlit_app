@@ -117,6 +117,19 @@ section[data-testid="stSidebar"] .stLinkButton a:hover {
 .kpi-nilai small { padding:3px 6px; border-radius:10px; font-size:9px; margin-left:4px; }
 .hijau .kpi-nilai small { color:#17784e; background:#d7f2e3; } .kuning .kpi-nilai small { color:#a96808; background:#f7e6b6; }
 
+/* kartu DMS Done (biru) & DMS & Basis Done (ungu), warna sama dengan dropdown Validation */
+.kartu-kpi.biru { background:#eaf4ff; border-color:#cfe5ff; }
+.biru .kpi-ikon { color:#0b4a8f; background:#cfe8ff; }
+.biru .kpi-nilai small { color:#0b4a8f; background:#cfe8ff; }
+.kartu-kpi.ungu { background:#f4efff; border-color:#e2d6ff; }
+.ungu .kpi-ikon { color:#5b21b6; background:#e6d9ff; }
+.ungu .kpi-nilai small { color:#5b21b6; background:#e6d9ff; }
+/* Store Validation: 6 kartu dalam satu baris */
+.grid-kpi.kpi-6 { grid-template-columns:repeat(6, 1fr); gap:10px; }
+.grid-kpi.kpi-6 .kartu-kpi { padding:14px 12px; }
+.grid-kpi.kpi-6 .kpi-ikon { margin-right:10px; }
+@media (max-width: 1200px) { .grid-kpi.kpi-6 { grid-template-columns:repeat(3, 1fr); } }
+@media (max-width: 700px)  { .grid-kpi.kpi-6 { grid-template-columns:repeat(2, 1fr); } }
 /* red card (Need Review) */
 .kartu-kpi.merah { background:#fff1f2; border-color:#fbd5d8; }
 .merah .kpi-ikon { color:#d6383f; background:#fde0e2; }
