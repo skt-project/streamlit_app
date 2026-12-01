@@ -2252,18 +2252,27 @@ def _history_noo():
     k_cc_f = ambil("Customer Code")
     out["_Customer Code"]      = df[k_cc_f].fillna("").astype(str) if k_cc_f else ""
 
-    f1, f2, f3 = st.columns([1.2, 2.4, 0.9], vertical_alignment="bottom")
+    # label status yang ditampilkan (mis. "Sedang Direview"); dipakai juga sebagai isi dropdown filter Status
+    label_status = _shared.LABEL_HISTORY      # pemetaan status -> label ada di shared.py (LABEL_HISTORY)
+    out["_StatusLabel"] = out["Status"].map(lambda s: label_status.get(str(s).strip(), str(s).strip()))
+    f1, f2, f3, f4 = st.columns([1.2, 2.2, 1.2, 0.9], vertical_alignment="bottom")
     bulan = ["All months"] + sorted([m for m in out["Month"].unique() if m != "-"], reverse=True)
     pilih_bulan = f1.selectbox("Month", bulan, key="hist_bulan")
     cari = f2.text_input("Store Code / Store ID / Store Name", key="hist_cari",
                          placeholder="Type a Customer Store Code, Store ID or Store Name...")
-    if f3.button(":material/refresh: Refresh", key="hist_refresh", width="stretch"):
+    opsi_status = ["All statuses"] + sorted({x for x in out["_StatusLabel"] if x})
+    if st.session_state.get("hist_status") not in opsi_status:
+        st.session_state["hist_status"] = "All statuses"
+    pilih_status = f3.selectbox("Status", opsi_status, key="hist_status")
+    if f4.button(":material/refresh: Refresh", key="hist_refresh", width="stretch"):
         ambil_history_noo.clear(); st.rerun()
 
     mask_cc = _filter_company_customer(out, "_Customer Code", "Distributor", "hist_noo")
     tampil = out[mask_cc]
     if pilih_bulan != "All months":
         tampil = tampil[tampil["Month"] == pilih_bulan]
+    if pilih_status != "All statuses":
+        tampil = tampil[tampil["_StatusLabel"] == pilih_status]
     if cari.strip():
         q = cari.strip().upper()
         tampil = tampil[tampil["Customer Store Code"].str.upper().str.contains(q, regex=False)
@@ -2279,9 +2288,8 @@ def _history_noo():
     if tampil.empty:
         st.info("Tidak ada data yang cocok dengan filter."); return
     # label status ramah-pengguna + conditional formatting
-    label_status = _shared.LABEL_HISTORY      # pemetaan status -> label ada di shared.py (LABEL_HISTORY)
     warna_status = _shared.WARNA_HISTORY
-    tabel = tampil.drop(columns=["Month", "_Customer Code"]).copy()
+    tabel = tampil.drop(columns=["Month", "_Customer Code", "_StatusLabel"]).copy()
     tabel["Status"] = tabel["Status"].map(lambda s: label_status.get(s.strip(), s))
     st.dataframe(tabel.style.map(lambda v: warna_status.get(v, ""), subset=["Status"]),
                  hide_index=True, width="stretch",

@@ -1380,12 +1380,14 @@ def _noo_sheet_credentials():
         info = dict(st.secrets["noo_sheet"])
         info["private_key"] = info["private_key"].replace("\\n", "\n")
         return service_account.Credentials.from_service_account_info(info, scopes=scopes)
-    except Exception:
+    except Exception as e_secret:
         for f in NOO_SHEET_KEY_FILES:
             if os.path.exists(f):
                 return service_account.Credentials.from_service_account_file(f, scopes=scopes)
+        # sebab asli kegagalan baca secrets (bagian [noo_sheet] tidak ada / field kurang / private_key rusak) ikut ditampilkan
+        sebab = f"{type(e_secret).__name__}: {str(e_secret)[:120]}"
         raise FileNotFoundError("Service account key not found: add [noo_sheet] to secrets.toml or put "
-                                "noo-spreadsheet.json in the project folder")
+                                f"noo-spreadsheet.json in the project folder. Reading st.secrets['noo_sheet'] failed with -> {sebab}")
 
 @st.cache_resource(show_spinner=False)
 def _noo_worksheet():

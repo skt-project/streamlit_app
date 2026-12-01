@@ -610,8 +610,11 @@ def normalisasi_impor(mentah: pd.DataFrame) -> pd.DataFrame:
 def template_csv() -> bytes:
     return pd.DataFrame(columns=WAJIB_ISI).to_csv(index=False).encode("utf-8")
 
-def terapkan_filter(df, status, distributor="All distributors", rentang=None, brand="All brands", region="All regions"):
+def terapkan_filter(df, status, distributor="All distributors", rentang=None, brand="All brands", region="All regions", ekstra=None):
     m = pd.Series(True, index=df.index)
+    for kol, nilai in (ekstra or {}).items():        # filter tambahan (Customer Code, City, Store Type): cocok persis; None = tidak dipakai
+        if nilai and kol in df.columns:
+            m &= df[kol].fillna("").astype(str).str.strip() == nilai
     if region != "All regions" and "Distributor" in df.columns:        # Region = kolom J sheet Distributor Mapping
         _r = {v: _shared.region_grup(v) for v in df["Distributor"].astype(str).unique()}
         m &= df["Distributor"].astype(str).map(_r) == region
@@ -671,6 +674,7 @@ def tab_noo():
                 st.table(pd.DataFrame({"Step": list(w), "Seconds": [round(v, 2) for v in w.values()]}).set_index("Step"))
     if ss.pop("reset_filter", False):
         ss.f_status = "All statuses"; ss.f_distri = "All distributors"; ss.f_brand = "All brands"; ss.f_region = "All regions"
+        ss.f_cc = "All customer codes"; ss.f_city = "All cities"; ss.f_tipe = "All store types"
         ss.pop("f_tgl_awal",None); ss.pop("f_tgl_akhir",None)
 
     opsi_jenis  = sorted((set(JENIS_TOKO_DEFAULT) | set(ss.df_toko["Store Type"].dropna().astype(str))) - {""})
@@ -679,33 +683,60 @@ def tab_noo():
         if "Created At" in ss.df_toko.columns else pd.NaT
     tgl_awal = hari_ini if pd.isna(tgl_min) else tgl_min.date()
 
-    c_tgl1,c_tgl2,c_region,c_distri,c_brand,c_status = st.columns([1,1,1,1,1,1])
-    with c_tgl1:
-        tgl_dari = st.date_input("Date from", value=tgl_awal, key="f_tgl_awal",
-                                  format="YYYY-MM-DD", on_change=reset_halaman_data)
-    with c_tgl2:
-        tgl_sampai = st.date_input("Date to", value=hari_ini, key="f_tgl_akhir",
-                                    format="YYYY-MM-DD", on_change=reset_halaman_data)
+    # Filter mana saja yang tampil diatur lewat "More Filters"; filter yang disembunyikan kembali ke nilai awalnya (tidak dipakai)
+    vis = ss.setdefault("noo_filter_vis", {k: (k in NOO_FILTER_AWAL) for k, _ in NOO_FILTER_DAFTAR})
+    for _k, _key, _nilai in (("region", "f_region", "All regions"), ("distri", "f_distri", "All distributors"),
+                             ("brand", "f_brand", "All brands"), ("status", "f_status", "All statuses"),
+                             ("cc", "f_cc", "All customer codes"), ("city", "f_city", "All cities"),
+                             ("tipe", "f_tipe", "All store types")):
+        if not vis.get(_k):
+            ss[_key] = _nilai
+    if not vis.get("dari"):
+        ss.pop("f_tgl_awal", None)
+    if not vis.get("sampai"):
+        ss.pop("f_tgl_akhir", None)
+    _uniq = lambda kol: sorted({x for x in ss.df_toko[kol].fillna("").astype(str).str.strip() if x}) if kol in ss.df_toko.columns else []
+    daftar_distri = ["All distributors"] + [d for d in daftar_distributor()      # hanya distributor Active
+                                             if ss.get("f_region", "All regions") == "All regions"
+                                             or _shared.region_grup(d) == ss.get("f_region")]
+    if ss.get("f_distri") not in daftar_distri:
+        ss["f_distri"] = "All distributors"       # distributor terpilih tidak ada di Region ini
+    opsi_cc, opsi_city, opsi_tipe = ["All customer codes"] + _uniq("Customer Code"), ["All cities"] + _uniq("City"), ["All store types"] + _uniq("Store Type")
+    for _key, _opsi, _nilai in (("f_cc", opsi_cc, "All customer codes"), ("f_city", opsi_city, "All cities"), ("f_tipe", opsi_tipe, "All store types")):
+        if ss.get(_key) not in _opsi:
+            ss[_key] = _nilai
+    _w = {
+        "dari":   lambda c: c.date_input("Date from", value=tgl_awal, key="f_tgl_awal", format="YYYY-MM-DD", on_change=reset_halaman_data),
+        "sampai": lambda c: c.date_input("Date to", value=hari_ini, key="f_tgl_akhir", format="YYYY-MM-DD", on_change=reset_halaman_data),
+        # Region (Region 1..5) = kolom J sheet Distributor Mapping; menyaring tabel dan pilihan Distributor
+        "region": lambda c: c.selectbox("Region", ["All regions"] + _shared.daftar_region(), key="f_region", on_change=reset_halaman_data),
+        "distri": lambda c: c.selectbox("Distributor", daftar_distri, key="f_distri", on_change=reset_halaman_data),
+        "brand":  lambda c: c.selectbox("Brand", ["All brands", "NXP", "G2G"], key="f_brand", on_change=reset_halaman_data),
+        "status": lambda c: c.selectbox("Status", ["All statuses"] + KOLOM_VALIDASI, key="f_status", on_change=reset_halaman_data),
+        "cc":     lambda c: c.selectbox("Customer Code", opsi_cc, key="f_cc", on_change=reset_halaman_data),
+        "city":   lambda c: c.selectbox("City", opsi_city, key="f_city", on_change=reset_halaman_data),
+        "tipe":   lambda c: c.selectbox("Store Type", opsi_tipe, key="f_tipe", on_change=reset_halaman_data),
+    }
+    _tampil = [k for k, _ in NOO_FILTER_DAFTAR if vis.get(k)]
+    _baris = [_tampil[i:i + 6] for i in range(0, len(_tampil), 6)] or [[]]
+    for i, chunk in enumerate(_baris):
+        terakhir = i == len(_baris) - 1
+        cols = st.columns([1] * 6 + [1.1], vertical_alignment="bottom")
+        for c, k in zip(cols, chunk):
+            _w[k](c)
+        if terakhir:
+            with cols[6]:
+                link_more_filters("noo_filter_vis", NOO_FILTER_DAFTAR, NOO_FILTER_AWAL, "noo_vis", "noo_more_btn")
+    tgl_dari   = ss.get("f_tgl_awal", tgl_awal)
+    tgl_sampai = ss.get("f_tgl_akhir", hari_ini)
     if tgl_dari > tgl_sampai:
         st.warning("Start date is later than end date, range reversed automatically.")
     rentang = (min(tgl_dari,tgl_sampai), max(tgl_dari,tgl_sampai))
-    with c_region:
-        # Region (Region 1..5) = kolom J sheet Distributor Mapping; menyaring tabel dan pilihan Distributor
-        region_nilai = st.selectbox("Region", ["All regions"] + _shared.daftar_region(), key="f_region",
-                                    on_change=reset_halaman_data)
-    with c_distri:
-        daftar_distri = ["All distributors"] + [d for d in daftar_distributor()      # hanya distributor Active
-                                                 if st.session_state.get("f_region", "All regions") == "All regions"
-                                                 or _shared.region_grup(d) == st.session_state.get("f_region")]
-        if st.session_state.get("f_distri") not in daftar_distri:
-            st.session_state["f_distri"] = "All distributors"       # distributor terpilih tidak ada di Region ini
-        distributor = st.selectbox("Distributor", daftar_distri, key="f_distri", on_change=reset_halaman_data)
-    with c_brand:
-        brand = st.selectbox("Brand", ["All brands", "NXP", "G2G"], key="f_brand",
-                             on_change=reset_halaman_data)
-    with c_status:
-        status = st.selectbox("Status",["All statuses"] + KOLOM_VALIDASI, key="f_status",
-                               on_change=reset_halaman_data)
+    region_nilai, distributor, brand, status = (ss.get("f_region", "All regions"), ss.get("f_distri", "All distributors"),
+                                                ss.get("f_brand", "All brands"), ss.get("f_status", "All statuses"))
+    ekstra = {"Customer Code":  None if ss.get("f_cc", "All customer codes") == "All customer codes" else ss.f_cc,
+              "City":           None if ss.get("f_city", "All cities") == "All cities" else ss.f_city,
+              "Store Type":     None if ss.get("f_tipe", "All store types") == "All store types" else ss.f_tipe}
     with st.container(key="noo_toolbar"):
         b1, b2, b3, b4, info = st.columns([1, 1.4, 1.3, 1.5, 4.8], gap="small", vertical_alignment="center")
         b1.button(":material/refresh: Refresh", width="stretch", key="tombol_refresh", on_click=refresh_data_toko,
@@ -721,10 +752,10 @@ def tab_noo():
         info.markdown(f'<div class="teks-showing">{len(ss.baris_kotor)} rows unsaved</div>'
                       if ss.baris_kotor else "", unsafe_allow_html=True)
 
-    hasil_filter = terapkan_filter(ss.df_toko, status, distributor, tuple(rentang), brand, region_nilai)
+    hasil_filter = terapkan_filter(ss.df_toko, status, distributor, tuple(rentang), brand, region_nilai, ekstra)
     # Kartu KPI mengikuti filter Region / Distributor / Brand / Tanggal (kecuali filter Status, supaya angka per status tetap utuh)
     def _df_kpi():
-        return terapkan_filter(ss.df_toko, "All statuses", distributor, tuple(rentang), brand, region_nilai)
+        return terapkan_filter(ss.df_toko, "All statuses", distributor, tuple(rentang), brand, region_nilai, ekstra)
     total_filter = len(hasil_filter)
 
     ukuran       = ss.ukuran_halaman
@@ -742,7 +773,7 @@ def tab_noo():
         st.info("No stores match the filter.")
         return
 
-    tanda = (status, distributor, brand, region_nilai, tuple(rentang), ss.halaman_data, ukuran, ss.versi_impor)
+    tanda = (status, distributor, brand, region_nilai, tuple(rentang), tuple(ekstra.values()), ss.halaman_data, ukuran, ss.versi_impor)
     if ss.tanda_tangan != tanda or ss.snapshot is None:
         ss.snapshot        = hasil_filter.iloc[mulai:akhir][KOLOM_TAMPIL].copy()
         ss.snapshot["Pilih"] = False
@@ -1132,8 +1163,12 @@ def tab_noo():
 # ═════════════════════════════════════════════════════════════════════════════
 SKU_TABLE    = "sku_mapping"
 SKU_TAGGING  = ["Not Yet", "Done"]
-KUNCI_NOO    = ("f_tgl_awal", "f_tgl_akhir", "f_region", "f_distri", "f_brand", "f_status")
-KUNCI_SKU    = ("sku_f_region", "sku_f_nama", "sku_f_brand", "sku_f_tagging", "sku_f_dari", "sku_f_sampai", "sku_select_all")
+KUNCI_NOO    = ("f_tgl_awal", "f_tgl_akhir", "f_region", "f_distri", "f_brand", "f_status", "f_cc", "f_city", "f_tipe")
+NOO_FILTER_DAFTAR = [("dari", "Date from"), ("sampai", "Date to"), ("region", "Region"), ("distri", "Distributor"),
+                     ("brand", "Brand"), ("status", "Status"), ("cc", "Customer Code"), ("city", "City"), ("tipe", "Store Type")]
+NOO_FILTER_AWAL = {"dari", "sampai", "region", "distri", "brand", "status"}       # tampil secara default
+KUNCI_SKU    = ("sku_f_region", "sku_f_nama", "sku_f_brand", "sku_f_tagging", "sku_f_dari", "sku_f_sampai", "sku_select_all",
+                "sku_f_cc", "sku_f_prod")
 
 SKU_DL_HEADERS = ["Customer Code", "Customer Name", "Product", "Product Chinese Short Name",
                   "Product English Name", "Customer Product Code", "Customer Product Name",
@@ -1269,6 +1304,7 @@ def reset_filter_sku(tgl_min, tgl_max):
     ss.sku_f_nama, ss.sku_f_brand = "All customers", "All brands"
     ss.sku_f_tagging = "All tagging"
     ss.sku_f_region = "All regions"
+    ss.sku_f_cc, ss.sku_f_prod = "All customer codes", "All products"
     ss.sku_f_dari, ss.sku_f_sampai = tgl_min, tgl_max
 
 def _refresh_sku():
@@ -1329,6 +1365,47 @@ def warna_tagging(v):
     return ("background-color:#dcfce7;color:#166534" if v == "Done"
             else "background-color:#fee2e2;color:#b91c1c")
 
+SKU_FILTER_DAFTAR = [("region", "Region"), ("nama", "Customer Store Name"), ("brand", "Brand"), ("tagging", "Tagging"),
+                     ("dari", "Date From"), ("sampai", "Date To"), ("cc", "Customer Code"), ("prod", "Product")]
+SKU_FILTER_AWAL = {"region", "nama", "brand", "tagging", "dari", "sampai"}       # tampil secara default
+SKU_FILTER_KUNCI = {"region": "sku_f_region", "nama": "sku_f_nama", "brand": "sku_f_brand", "tagging": "sku_f_tagging",
+                    "dari": "sku_f_dari", "sampai": "sku_f_sampai", "cc": "sku_f_cc", "prod": "sku_f_prod"}
+
+@st.fragment
+def link_more_filters(state_key: str, daftar: list, awal: set, prefix: str, key: str):
+    """Link "More Filters" / "Hide Filters". Dibuat sebagai fragment: klik "More Filters" hanya me-render ulang link ini
+    lalu membuka pop-up, TANPA menjalankan ulang seluruh halaman (tidak ada loading). Halaman baru dimuat ulang
+    sekali saat Apply / Hide Filters, karena saat itulah susunan filter berubah."""
+    vis = st.session_state[state_key]
+    if all(vis.get(k) for k, _ in daftar):                 # semua filter sudah tampil -> link berubah jadi "lipat"
+        if st.button("▴ Hide Filters", key=key, type="tertiary"):
+            for k, _ in daftar:
+                vis[k] = k in awal                         # kembali ke set filter default
+            st.rerun()
+    elif st.button("▾ More Filters", key=key, type="tertiary"):
+        dialog_filter_config(state_key, daftar, prefix)
+
+@st.dialog("Filters Configuration")
+def dialog_filter_config(state_key: str, daftar: list, prefix: str):
+    """Pilih filter mana yang ditampilkan (dipakai tab NOO & SKU Mapping). Filter yang dimatikan kembali ke nilai awal (tidak dipakai)."""
+    ss = st.session_state
+    vis = ss[state_key]
+    _, c1, c2 = st.columns([2, 1, 1])
+    # Show All / Hide All langsung diterapkan (tanpa perlu klik Apply); filter yang disembunyikan kembali ke nilai awalnya
+    for tombol, nilai, kunci in ((c1, True, "show"), (c2, False, "hide")):
+        if tombol.button("Show All" if nilai else "Hide All", type="tertiary", key=f"{prefix}_{kunci}"):
+            for k, _ in daftar:
+                vis[k] = nilai
+                ss.pop(f"{prefix}_t_{k}", None)
+            st.rerun()
+    for k, label in daftar:
+        ss.setdefault(f"{prefix}_t_{k}", bool(vis.get(k)))
+        st.toggle(label, key=f"{prefix}_t_{k}")
+    if st.button("Apply", type="primary", width="stretch", key=f"{prefix}_apply"):
+        for k, _ in daftar:
+            vis[k] = bool(ss.get(f"{prefix}_t_{k}"))
+        st.rerun()
+
 def _tab_sku():
     ss = st.session_state
     _sku_sinkron_grid()
@@ -1378,6 +1455,12 @@ def _tab_sku():
     hari_ini = datetime.datetime.now(ZONA_WAKTU).date()
     tgl = ke_wib_naive(df[kc_tgl]).dt.normalize() if kc_tgl else None
     tgl_min = tgl.min().date() if tgl is not None and tgl.notna().any() else hari_ini
+    _vis0 = ss.setdefault("sku_filter_vis", {k: (k in SKU_FILTER_AWAL) for k, _ in SKU_FILTER_DAFTAR})
+    _awal = {"region": "All regions", "nama": "All customers", "brand": "All brands", "tagging": "All tagging",
+             "dari": tgl_min, "sampai": hari_ini, "cc": "All customer codes", "prod": "All products"}
+    for _k, _nilai in _awal.items():
+        if not _vis0.get(_k):
+            ss[SKU_FILTER_KUNCI[_k]] = _nilai          # filter disembunyikan = tidak dipakai
     cc2 = df[kc_cc].astype(str).str.strip().str[:2] if kc_cc else pd.Series("", index=df.index)
 
     try:
@@ -1401,20 +1484,56 @@ def _tab_sku():
     if ss.sku_f_nama  not in nama_opts:  ss.sku_f_nama  = "All customers"
     if ss.sku_f_brand not in brand_opts: ss.sku_f_brand = "All brands"
     if ss.sku_f_tagging not in tagging_opts: ss.sku_f_tagging = "All tagging"
+    # Filter Customer Code & Product (kolom product di sku_mapping); pilihan Product menyempit sesuai Customer Code terpilih
+    kc_prod = _kolom(df, "product")
+    ss.setdefault("sku_f_cc", "All customer codes"); ss.setdefault("sku_f_prod", "All products")
+    cc_opts = ["All customer codes"] + (sorted({x for x in df[kc_cc].fillna("").astype(str).str.strip() if x}) if kc_cc else [])
+    if ss.sku_f_cc not in cc_opts: ss.sku_f_cc = "All customer codes"
+    if kc_prod:
+        _dp = df if (not kc_cc or ss.sku_f_cc == "All customer codes") else df[df[kc_cc].fillna("").astype(str).str.strip() == ss.sku_f_cc]
+        prod_opts = ["All products"] + sorted({x for x in _dp[kc_prod].fillna("").astype(str).str.strip() if x})
+    else:
+        prod_opts = ["All products"]
+    if ss.sku_f_prod not in prod_opts: ss.sku_f_prod = "All products"
 
     # ── Filters ──
+    # Filter mana saja yang tampil diatur lewat "More Filters" (Filters Configuration); filter yang disembunyikan kembali ke nilai awalnya
+    vis = ss.setdefault("sku_filter_vis", {k: (k in SKU_FILTER_AWAL) for k, _ in SKU_FILTER_DAFTAR})
+    _w = {
+        "region":  lambda c: c.selectbox("Region", region_opts, key="sku_f_region"),
+        "nama":    lambda c: c.selectbox("Customer Store Name", nama_opts, key="sku_f_nama"),
+        "brand":   lambda c: c.selectbox("Brand", brand_opts, key="sku_f_brand"),
+        "tagging": lambda c: c.selectbox("Tagging", tagging_opts, key="sku_f_tagging"),
+        "dari":    lambda c: c.date_input("Date From", key="sku_f_dari", format="YYYY-MM-DD"),
+        "sampai":  lambda c: c.date_input("Date To", key="sku_f_sampai", format="YYYY-MM-DD"),
+        "cc":      lambda c: c.selectbox("Customer Code", cc_opts, key="sku_f_cc"),
+        "prod":    lambda c: c.selectbox("Product", prod_opts, key="sku_f_prod"),
+    }
+    _tampil = [k for k, _ in SKU_FILTER_DAFTAR if vis.get(k)]
+    _baris = [_tampil[i:i + 6] for i in range(0, len(_tampil), 6)] or [[]]
     with st.container(key="sku_filters"):
-        f0, f1, f2, f3, f4, f5, f6 = st.columns([1, 1, 1, 1, 1, 1, 0.7], vertical_alignment="bottom")
-        f0.selectbox("Region", region_opts, key="sku_f_region")
-        f1.selectbox("Customer Store Name", nama_opts, key="sku_f_nama")
-        f2.selectbox("Brand", brand_opts, key="sku_f_brand")
-        f3.selectbox("Tagging", tagging_opts, key="sku_f_tagging")
-        f4.date_input("Date From", key="sku_f_dari", format="YYYY-MM-DD")
-        f5.date_input("Date To",   key="sku_f_sampai", format="YYYY-MM-DD")
-        f6.button("Reset", key="sku_reset", on_click=reset_filter_sku,
-          args=(tgl_min, hari_ini), width="stretch")
+        for i, chunk in enumerate(_baris):
+            terakhir = i == len(_baris) - 1
+            # Letak sama seperti tab NOO: link More/Hide Filters di kolom paling kanan baris terakhir (setelah 6 slot filter).
+            # Reset menempati slot tepat setelah filter terakhir; kalau baris penuh (6 filter), Reset diberi kolom sendiri sebelum link.
+            penuh = len(chunk) == 6
+            if terakhir:
+                cols = st.columns([1] * 6 + ([0.7, 1.1] if penuh else [1.1]), vertical_alignment="bottom")
+            else:
+                cols = st.columns([1] * 6 + [1.1], vertical_alignment="bottom")
+            for c, k in zip(cols, chunk):
+                _w[k](c)
+            if terakhir:
+                cols[len(chunk)].button("Reset", key="sku_reset", on_click=reset_filter_sku,
+                                        args=(tgl_min, hari_ini), width="stretch")
+                with cols[-1]:
+                    link_more_filters("sku_filter_vis", SKU_FILTER_DAFTAR, SKU_FILTER_AWAL, "sku_vis", "sku_more_btn")
 
     m = pd.Series(True, index=df.index)
+    if kc_cc and ss.sku_f_cc != "All customer codes":
+        m &= df[kc_cc].fillna("").astype(str).str.strip() == ss.sku_f_cc
+    if kc_prod and ss.sku_f_prod != "All products":
+        m &= df[kc_prod].fillna("").astype(str).str.strip() == ss.sku_f_prod
     if ss.sku_f_region != "All regions":
         if kc_nama:
             _r = {v: _shared.region_grup(v) for v in df[kc_nama].astype(str).unique()}

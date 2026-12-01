@@ -1201,3 +1201,17 @@ body div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdown"])
 body div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdown"]) [role="option"] * {
   white-space: nowrap !important; overflow: visible !important; text-overflow: clip !important;
 }
+
+/* SEMUA dropdown filter: popup lebih lebar, dan kalau opsi masih lebih panjang bisa digeser ke kanan (scroll horizontal)
+   alih-alih terpotong. Lebar inline list virtual Streamlit sempit, jadi scroll dipasang di lapisan daftar & wadahnya. */
+body div[data-baseweb="popover"]:has([role="option"]),
+body div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdown"]) {
+  width: 360px !important; min-width: 260px !important; max-width: 94vw !important;
+}
+body div[data-baseweb="popover"] ul[role="listbox"],
+body div[data-baseweb="popover"] [data-testid="stSelectboxVirtualDropdown"],
+body div[data-baseweb="popover"] [data-testid="stSelectboxVirtualDropdown"] > div {
+  overflow-x: auto !important;
+  overflow-y: auto !important;
+}
+body div[data-baseweb="popover"] [role="option"] { min-width: max-content !important; }
