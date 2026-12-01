@@ -47,7 +47,7 @@ NAVIGASI = [
 def nama_pengguna() -> str:
     user = st.session_state.get("user") or {}
     uname = str(user.get("username", "")).strip()
-    if user.get("tagging") in ("RSA", "BD_SUPPORT"):
+    if user.get("tagging") in ("RSA", "BD_SUPPORT", "BD SUPPORT"):
         return uname
     # username distributor = company code
     return f"Admin - {uname.upper()}" if uname else "Admin"
@@ -3584,7 +3584,7 @@ def halaman_pengaturan():
 
     # ── Guard: hanya BD SUPPORT ──
     me = ss.get("user") or {}
-    if me.get("tagging") != TAGGING_BD:
+    if me.get("tagging") not in (TAGGING_BD, "BD_SUPPORT"):
         st.error("Access denied. Settings is only for BD Support.")
         return
 
@@ -3992,7 +3992,7 @@ def main():
     _shared.prewarm(_sub.ambil_master_toko, _sub._master_ternormalisasi, _sub._indeks_kode_master)
     user = require_login("validation")
 
-    IZIN_MASUK = {"RSA", "BD SUPPORT"}
+    IZIN_MASUK = {"RSA", "BD SUPPORT", "BD_SUPPORT"}      # penulisan peran BD di tabel users bisa spasi atau garis bawah
     if user.get("tagging") not in IZIN_MASUK:
         st.error("Access denied. This app is only for RSA and BD Support.")
         if st.button("Back to login"):
@@ -4058,7 +4058,7 @@ def main():
             '<div class="brand-sub">NOO & SKU Mapping Dashboard</div>',
             unsafe_allow_html=True
         )
-        is_bd = user.get("tagging") == "BD SUPPORT"
+        is_bd = user.get("tagging") in ("BD SUPPORT", "BD_SUPPORT")
         for label, ikon, kunci in NAVIGASI:
             if kunci == "pengaturan" and not is_bd:
                 continue

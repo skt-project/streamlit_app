@@ -90,6 +90,11 @@ _CSS = """<style>
 
 @st.fragment(run_every=HEARTBEAT_DETIK)
 def _tampil(user: dict):
+    try:
+        from login_page import perpanjang_cookie    # heartbeat jalan sebagai fragment: ikut perpanjang cookie login
+        perpanjang_cookie()
+    except Exception:
+        pass
     daftar = _sentuh(user)
     saya = _sid()
     # sesi sendiri selalu paling depan supaya langsung kelihatan

@@ -891,7 +891,7 @@ def tampil_reset_password():
 # ---------------------------------------------------------------------- UI
 # ------------------------------------------------- login bertahan saat refresh (cookie bertanda tangan)
 COOKIE_LOGIN = "skp_auth"
-MASA_LOGIN_DETIK = 30 * 60        # tanpa "Remember me": tetap login 30 menit sejak aktivitas terakhir
+MASA_LOGIN_DETIK = 8 * 60 * 60    # tanpa "Remember me": tetap login 8 jam sejak aktivitas terakhir
 MASA_INGAT_DETIK = 24 * 60 * 60   # dengan "Remember me": tetap login 1 hari sejak aktivitas terakhir
 _JEDA_PERBARUI_COOKIE = 300       # perpanjang cookie paling cepat tiap 5 menit (hemat render)
 
@@ -932,6 +932,22 @@ def _js_cookie(token: str, detik: int):
         </script>""", height=0)
 
 
+def perpanjang_cookie(paksa: bool = False) -> None:
+    """Perpanjang cookie login (dibatasi tiap _JEDA_PERBARUI_COOKIE detik). Dipanggil dari require_login DAN dari
+    heartbeat presence, supaya aktivitas di dalam fragment (yang tidak menjalankan require_login) juga dihitung."""
+    ss = st.session_state
+    if ss.get("user") is None:
+        return
+    ulang = ss.get("_cookie_ulang", 0)
+    if paksa or ulang > 0 or time.time() - ss.get("_cookie_ts", 0) > _JEDA_PERBARUI_COOKIE:
+        ingat = bool(ss.get("_ingat"))
+        _js_cookie(_buat_token(ss.user, ingat), MASA_INGAT_DETIK if ingat else MASA_LOGIN_DETIK)
+        ss["_cookie_ts"] = time.time()
+        # Setelah login, tulis cookie di beberapa run pertama: kalau run pertama keburu di-rerun sebelum iframe
+        # sempat menjalankan script, run berikutnya mencoba lagi (bukan menunggu 5 menit).
+        ss["_cookie_ulang"] = max(0, ulang - 1)
+
+
 def keluar():
     ss = st.session_state
     try:
@@ -961,14 +977,7 @@ def require_login(app: str = ""):
             ss["_ingat"] = pulih.pop("_r", False)           # pilihan "Remember me" ikut dipulihkan dari cookie
             ss.user = pulih
     if ss.get("user") is not None:
-        ulang = ss.get("_cookie_ulang", 0)
-        if ulang > 0 or time.time() - ss.get("_cookie_ts", 0) > _JEDA_PERBARUI_COOKIE:
-            ingat = bool(ss.get("_ingat"))
-            _js_cookie(_buat_token(ss.user, ingat), MASA_INGAT_DETIK if ingat else MASA_LOGIN_DETIK)
-            ss["_cookie_ts"] = time.time()
-            # Setelah login, tulis cookie di beberapa run pertama: kalau run pertama keburu di-rerun sebelum iframe
-            # sempat menjalankan script, run berikutnya mencoba lagi (bukan menunggu 5 menit).
-            ss["_cookie_ulang"] = max(0, ulang - 1)
+        perpanjang_cookie()
         return ss.user
     # slot tetap (selalu ada, kadang kosong): jumlah elemen di halaman login SAMA di setiap run, jadi tidak ada
     # elemen sisa (kartu login ganda) saat Streamlit mencocokkan elemen run lama dengan run baru
