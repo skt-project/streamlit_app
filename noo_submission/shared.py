@@ -1280,13 +1280,22 @@ def catat_riwayat(aksi: str, detail: str = "", pengguna: str = None, distributor
         "Waktu": waktu_sekarang(), "Pengguna": pengguna,
         "Aksi": aksi, "Detail": detail, "Total": total,
     })
-    sb_insert(TABLE_RIWAYAT, {
+    baris = {
         "waktu":    datetime.datetime.now(ZONA_WAKTU).isoformat(timespec="seconds"),
         "pengguna": pengguna,
         "aksi":     aksi,
         "detail":   detail,
         "total":    total,
-    })
+    }
+    email = str((ss.get("user") or {}).get("email") or "").strip()
+    if email:
+        # email akun yang melakukan aksi (1 kode bisa punya 2 akun). Perlu kolom `email` di riwayat_noo;
+        # kalau kolomnya belum ada, simpan ulang tanpa email supaya riwayat tetap tercatat.
+        hasil = sb_insert(TABLE_RIWAYAT, {**baris, "email": email})
+        if isinstance(hasil, dict) and "_error" in hasil:
+            sb_insert(TABLE_RIWAYAT, baris)
+    else:
+        sb_insert(TABLE_RIWAYAT, baris)
 
 def tampilkan_toast_warna(teks: str, icon: str = ":material/check_circle:"):
     import html as _html

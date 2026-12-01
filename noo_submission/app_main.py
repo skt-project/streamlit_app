@@ -2532,6 +2532,38 @@ def halaman_dashboard_tabs():
                 halaman_dashboard()
 
 
+@st.dialog("Registered users", width="large")
+def dialog_daftar_user():
+    """Daftar semua akun terdaftar (tabel users): username, email, peran, distributor. Password tidak dibaca."""
+    try:
+        users = _sb_users_list()
+    except Exception as e:
+        st.error(f"Failed to load users: {e}")
+        return
+    _lbl = {"SPV": "SPV", "Admin Distributor": "Admin", "RSA": "RSA", "BD SUPPORT": "BD Support", "BD_SUPPORT": "BD Support"}
+    try:
+        peta_distri = _shared.muat_distri_code_map()
+    except Exception:
+        peta_distri = {}
+    baris = []
+    for u in users:
+        uname = str(u.get("username") or "").strip()
+        tag = str(u.get("tagging") or "").strip()
+        baris.append({"Username": uname.upper(), "Email": u.get("email") or "-",
+                      "Role": _lbl.get(tag, tag or "-"),
+                      "Distributor": (peta_distri.get(uname.upper()) or {}).get("distributor", "") or "-"})
+    df = pd.DataFrame(baris, columns=["Username", "Email", "Role", "Distributor"])
+    c1, c2 = st.columns([2, 1])
+    cari = c1.text_input("Search", placeholder="Username, email or distributor...", key="du_cari")
+    peran = c2.selectbox("Role", ["All roles"] + sorted(df["Role"].unique()), key="du_peran")
+    if cari.strip():
+        q = cari.strip().upper()
+        df = df[df.apply(lambda r: q in " ".join(map(str, r.values)).upper(), axis=1)]
+    if peran != "All roles":
+        df = df[df["Role"] == peran]
+    st.caption(f"{len(df):,} of {len(users):,} users")
+    st.dataframe(df, hide_index=True, width="stretch", height=min(len(df) * 35 + 38, 460))
+
 def halaman_dashboard():
     ss = st.session_state
     st.markdown(komponen.html_header("Dashboard","Monitor NOO submission & SKU Mapping coverage.",":material/trending_up:"),
@@ -2581,6 +2613,8 @@ def halaman_dashboard():
         st.markdown('<div style="height:1.7rem"></div>', unsafe_allow_html=True)
         if st.button(":material/refresh: Refresh", key="dash_refresh", width="stretch"):
             ambil_data_dashboard.clear(); segarkan_sheet_distributor(); st.rerun()
+    if st.button(":material/group: Users", key="dash_users", help="List of all registered users"):
+        dialog_daftar_user()
 
     df_noo_f = df_noo.copy() if not df_noo.empty else df_noo
     df_sku_f = df_sku.copy() if not df_sku.empty else df_sku
@@ -2877,12 +2911,21 @@ def halaman_riwayat():
     rows = _riwayat_cache()
     if rows:
         df_riwayat = pd.DataFrame(rows)
+        f_user, f_aksi, _ = st.columns([1, 1, 1.2])
         if "pengguna" in df_riwayat.columns:
             daftar_user = sorted({str(u).strip() for u in df_riwayat["pengguna"].dropna() if str(u).strip()}, key=str.lower)
-            pilih_user = st.selectbox("User", ["All users"] + daftar_user, key="riw_f_user")
+            pilih_user = f_user.selectbox("User", ["All users"] + daftar_user, key="riw_f_user")
             if pilih_user != "All users":
                 df_riwayat = df_riwayat[df_riwayat["pengguna"].astype(str).str.strip() == pilih_user]
-        kolom_tampil = {"waktu":"Waktu","pengguna":"Pengguna","aksi":"Aksi","detail":"Detail","total":"Total"}
+        if "aksi" in df_riwayat.columns:
+            # dropdown jenis aksi = nilai "aksi" yang tercatat (mis. "SPV - Submit Confirmation", "Update role", "Reject sign-up")
+            daftar_aksi = sorted({str(a).strip() for a in df_riwayat["aksi"].dropna() if str(a).strip()}, key=str.lower)
+            if st.session_state.get("riw_f_aksi") not in (["All actions"] + daftar_aksi):
+                st.session_state["riw_f_aksi"] = "All actions"      # aksi terpilih tidak ada di data user ini
+            pilih_aksi = f_aksi.selectbox("Action", ["All actions"] + daftar_aksi, key="riw_f_aksi")
+            if pilih_aksi != "All actions":
+                df_riwayat = df_riwayat[df_riwayat["aksi"].astype(str).str.strip() == pilih_aksi]
+        kolom_tampil = {"waktu":"Waktu","pengguna":"Pengguna","email":"Email","aksi":"Aksi","detail":"Detail","total":"Total"}
         kolom_ada    = [k for k in kolom_tampil if k in df_riwayat.columns]
         df_riwayat   = df_riwayat[kolom_ada].rename(columns=kolom_tampil)
         if "Waktu" in df_riwayat.columns:

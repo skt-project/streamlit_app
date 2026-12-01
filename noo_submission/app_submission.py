@@ -1029,6 +1029,11 @@ def _aktifkan_fix_cc():
 def halaman_pengajuan_noo():
     ss = st.session_state
     st.markdown(komponen.html_breadcrumb("NOO & SKU Submission"), unsafe_allow_html=True)
+    _hl = "background:#fff3b0;padding:1px 6px;border-radius:4px;font-weight:700"
+    st.markdown('<div style="font-size:16px;line-height:1.7;color:#33435c;margin:2px 0 6px;font-style:italic">'
+                'Catatan: file yang diunggah adalah '
+                f'<span style="{_hl}">ST Export</span> atau <span style="{_hl}">Data Penjualan - Export</span>, '
+                'yang diunduh setelah data penjualan di-upload di DMS.</div>', unsafe_allow_html=True)
     st.markdown(komponen.html_header("NOO & SKU Submission","Upload Failure List file to process data.",":material/description:"),
                 unsafe_allow_html=True)
 
@@ -1656,19 +1661,23 @@ def _css_status_spv(baris_tampil, tampil_error: bool) -> str:
     for b in baris_tampil:
         k = _kid(b)
         m = _masalah_baris_spv(b)
-        sel = f'.st-key-spv_jenis_{k} [data-baseweb="select"] > div'
+        # !important + sampai lapisan dalam: Streamlit baru mewarnai lapisan di dalam select, dan style_app.css
+        # memaksa border-color dengan !important, sehingga warna status tidak terlihat
+        sel = (f'html body .st-key-spv_jenis_{k} [data-baseweb="select"] > div, '
+               f'html body .st-key-spv_jenis_{k} [data-baseweb="select"] > div > div')
         if b["jenis_outlet"] == "NOO":
-            aturan.append(f"{sel}{{background:#d3f9d8;border-color:#86d98f}}")
+            aturan.append(f"{sel}{{background:#d3f9d8 !important;border-color:#86d98f !important}}")
         elif b["jenis_outlet"] == "Existing":
-            aturan.append(f"{sel}{{background:#fff3b0;border-color:#e6c84a}}")
+            aturan.append(f"{sel}{{background:#fff3b0 !important;border-color:#e6c84a !important}}")
         elif tampil_error:
-            aturan.append(f"{sel}{{border:1.5px solid #ef4f58;background:#fef2f2}}")
+            aturan.append(f"{sel}{{border-color:#ef4f58 !important;background:#fef2f2 !important}}")
         else:
-            aturan.append(f"{sel}{{border:1.5px dashed #cbd5e1;background:#ffffff}}")
+            aturan.append(f"{sel}{{border-color:#cbd5e1 !important;background:#ffffff !important}}")
         if tampil_error and m["store_id"]:
-            aturan.append(f'.st-key-spv_sid_{k} [data-baseweb="input"], .st-key-spv_sidtxt_{k} [data-baseweb="input"], '
-                          f'.st-key-spv_sid_{k} [data-baseweb="select"] > div'
-                          f'{{border:1.5px solid #ef4f58;background:#fef2f2}}')
+            aturan.append(f'html body .st-key-spv_sid_{k} [data-baseweb="input"], html body .st-key-spv_sidtxt_{k} [data-baseweb="input"], '
+                          f'html body .st-key-spv_sid_{k} [data-baseweb="select"] > div, '
+                          f'html body .st-key-spv_sid_{k} [data-baseweb="select"] > div > div'
+                          f'{{border-color:#ef4f58 !important;background:#fef2f2 !important}}')
     return "<style>" + "".join(aturan) + "</style>"
 
 PEMISAH_LABEL_SID = " - "   # label dropdown Store ID = "<Store ID> - <Store Name>"
@@ -1759,10 +1768,20 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
     if (ss.get("user") or {}).get("tagging") == "SPV":
         st.caption(f"Logged in as SPV code {str(ss.user.get('username', '')).upper()}"
                    f" · distributor: {kunci_distri or '-'}")
-    c_distributor, c_region, c_refresh_spv, _ = st.columns([1.6,1.4,0.8,1.2])
+    if kunci_distri is None:       # RSA / BD Support: filter Region (kolom J sheet Distributor Mapping) menyaring pilihan Distributor
+        c_filter_region, c_distributor, c_region, c_refresh_spv = st.columns([1.1,1.6,1.4,0.8])
+    else:
+        c_filter_region = None
+        c_distributor, c_region, c_refresh_spv, _ = st.columns([1.6,1.4,0.8,1.2])
     with c_distributor:
         if kunci_distri is None:
-            distributor = st.selectbox("Distributor *",[""] + daftar_distributor(), key="distributor_spv")
+            _pilih_region = st.session_state.get("region_filter_spv", "All regions")
+            _daftar = daftar_distributor()
+            if _pilih_region != "All regions":
+                _daftar = [d for d in _daftar if _shared.region_grup(d) == _pilih_region]
+            if st.session_state.get("distributor_spv") not in ([""] + _daftar):
+                st.session_state["distributor_spv"] = ""      # pilihan lama tidak ada di Region ini -> kosongkan
+            distributor = st.selectbox("Distributor *",[""] + _daftar, key="distributor_spv")
         elif kunci_distri:
             # akun distributor: terkunci ke distributornya sendiri
             st.selectbox("Distributor *", [kunci_distri], key="distributor_spv_terkunci", disabled=True)
@@ -1772,6 +1791,9 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
             st.warning("Kode akunmu belum terhubung ke distributor aktif.")
             distributor = "__no_distributor__"      # tidak cocok dengan distributor mana pun -> tidak ada baris
         region_noo  = region_dari_master(distributor) or region_distributor(distributor)   # master BigQuery dulu, sheet sbg cadangan
+    if c_filter_region is not None:
+        with c_filter_region:
+            st.selectbox("Region", ["All regions"] + _shared.daftar_region(), key="region_filter_spv")
     with c_region:
         st.markdown('<div style="height:1.7rem"></div>', unsafe_allow_html=True)
         st.markdown(komponen.html_info_region(region_noo), unsafe_allow_html=True)
@@ -1789,6 +1811,15 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
     if distributor:
         _nk = lambda s: re.sub(r"[^A-Z0-9]", "", str(s or "").upper())   # abaikan spasi/tanda baca/huruf besar-kecil
         semua = [b for b in semua if _nk(b["distributor"]) == _nk(distributor)]
+    elif kunci_distri is None and ss.get("region_filter_spv", "All regions") != "All regions":
+        # belum pilih distributor, tapi Region (kolom J Distributor Mapping) dipilih -> tampilkan hanya outlet di region itu
+        _rg = ss["region_filter_spv"]
+        _cache_grup = {}
+        def _grup(d):
+            if d not in _cache_grup:
+                _cache_grup[d] = _shared.region_grup(d)
+            return _cache_grup[d]
+        semua = [b for b in semua if _grup(b["distributor"]) == _rg]
     _cache_rg = {}
     for b in semua:                      # region tiap baris dari distributor-nya sendiri (bukan hanya dropdown)
         d = b["distributor"]
@@ -2117,10 +2148,21 @@ def _filter_company_customer(out: pd.DataFrame, kolom: str, kolom_distri: str, k
     """Dua selectbox berjenjang Distributor > Customer Code; mengembalikan mask baris yang lolos."""
     kode = out[kolom].fillna("").astype(str).str.strip()
     cc   = out[kolom_distri].fillna("").astype(str).str.strip()
-    c1, c2 = st.columns(2)
-    sem_cc = "All distributors"
-    pilih_cc = c1.selectbox("Distributor", [sem_cc] + sorted(x for x in cc.unique() if x), key=f"{key}_distri")
     m = pd.Series(True, index=out.index)
+    # Filter Region (kolom J sheet Distributor Mapping) hanya untuk akun yang melihat banyak distributor (RSA / BD Support)
+    if distributor_terkunci(st.session_state.get("user")) is None:
+        c0, c1, c2 = st.columns([1, 1.5, 1.5])
+        reg_map = {d: _shared.region_grup(d) for d in cc.unique() if d}
+        sem_r = "All regions"
+        pilih_r = c0.selectbox("Region", [sem_r] + sorted({r for r in reg_map.values() if r}), key=f"{key}_region")
+        if pilih_r != sem_r:
+            m &= cc.map(lambda d: reg_map.get(d, "")) == pilih_r
+        distri_opsi = sorted(x for x in cc[m].unique() if x)
+    else:
+        c1, c2 = st.columns(2)
+        distri_opsi = sorted(x for x in cc.unique() if x)
+    sem_cc = "All distributors"
+    pilih_cc = c1.selectbox("Distributor", [sem_cc] + distri_opsi, key=f"{key}_distri")
     if pilih_cc != sem_cc:
         m &= cc == pilih_cc
     sem_k = "All customer codes"
@@ -2213,8 +2255,8 @@ def _history_noo():
     f1, f2, f3 = st.columns([1.2, 2.4, 0.9], vertical_alignment="bottom")
     bulan = ["All months"] + sorted([m for m in out["Month"].unique() if m != "-"], reverse=True)
     pilih_bulan = f1.selectbox("Month", bulan, key="hist_bulan")
-    cari = f2.text_input("Store Code / Store ID", key="hist_cari",
-                         placeholder="Type a Customer Store Code or Store ID...")
+    cari = f2.text_input("Store Code / Store ID / Store Name", key="hist_cari",
+                         placeholder="Type a Customer Store Code, Store ID or Store Name...")
     if f3.button(":material/refresh: Refresh", key="hist_refresh", width="stretch"):
         ambil_history_noo.clear(); st.rerun()
 
@@ -2225,7 +2267,8 @@ def _history_noo():
     if cari.strip():
         q = cari.strip().upper()
         tampil = tampil[tampil["Customer Store Code"].str.upper().str.contains(q, regex=False)
-                        | tampil["Store ID"].str.upper().str.contains(q, regex=False)]
+                        | tampil["Store ID"].str.upper().str.contains(q, regex=False)
+                        | tampil["Store Name"].str.upper().str.contains(q, regex=False)]
 
     ringkas = (out.groupby("Month").size().rename("Submitted").reset_index()
                .sort_values("Month", ascending=False))
