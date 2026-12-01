@@ -296,7 +296,7 @@ _ISO_LIKE_DATE_RE = re.compile(r"^\s*(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1
 
 # A date is treated as day/month-swapped only when its as-written month is a
 # clear minority of the file and the swapped month is the clear majority.
-_SWAP_MINORITY_MAX_SHARE = 0.10   # as-written month: <= 10% of rows (or a single row)
+_SWAP_MINORITY_MAX_SHARE = 0.25   # as-written month: <= 25% of rows (or a single row)
 _SWAP_MAJORITY_MIN_SHARE = 0.50   # swapped month:   >= 50% of rows ...
 _SWAP_MAJORITY_MIN_COUNT = 3      # ... and at least 3 rows
 
@@ -347,6 +347,20 @@ def _resolve_iso_dates(
             month_count[(y, month)] = month_count.get((y, month), 0) + 1
 
     total = max(sum(month_count.values()), 1)
+
+    # Votes for the ambiguous rows: how often each value shows up in the
+    # "month" slot (2nd part) vs the "day" slot (3rd part) over all readable
+    # rows. A YYYY-DD-MM file has a constant/dominant 3rd part (the real month,
+    # e.g. 11 = closing month) while the 2nd part varies randomly.
+    slot_month: Dict[Tuple[int, int], int] = {}
+    slot_day: Dict[Tuple[int, int], int] = {}
+    for (y, a, b), kind in zip(triples, kinds):
+        if kind == "invalid":
+            continue
+        slot_month[(y, a)] = slot_month.get((y, a), 0) + 1
+        slot_day[(y, b)] = slot_day.get((y, b), 0) + 1
+    readable = max(sum(slot_month.values()), 1)
+
     out: List[Optional[str]] = []
     for (y, a, b), kind in zip(triples, kinds):
         do_swap = False
@@ -359,11 +373,11 @@ def _resolve_iso_dates(
                 out.append(None)
                 continue
         elif kind == "ambiguous" and fix_swapped:
-            cnt_a = month_count.get((y, a), 0)
-            cnt_b = month_count.get((y, b), 0)
+            cnt_a = slot_month.get((y, a), 0)   # a as written month
+            cnt_b = slot_day.get((y, b), 0)     # b as written day
             do_swap = (
-                cnt_a <= max(1, _SWAP_MINORITY_MAX_SHARE * total)
-                and cnt_b >= max(_SWAP_MAJORITY_MIN_COUNT, _SWAP_MAJORITY_MIN_SHARE * total)
+                cnt_a <= max(1, _SWAP_MINORITY_MAX_SHARE * readable)
+                and cnt_b >= max(_SWAP_MAJORITY_MIN_COUNT, _SWAP_MAJORITY_MIN_SHARE * readable)
             )
         month, day = (b, a) if do_swap else (a, b)
         result = f"{y:04d}-{month:02d}-{day:02d}"
@@ -418,6 +432,23 @@ def _parse_named_month_date(value) -> Optional[str]:
     return f"{y:04d}-{month:02d}-{int(day):02d}"
 
 
+# "02/11/2026", "2-11-2026", "02.11.2026 10:00" are day/month/year (Indonesian
+# convention): 02/11/2026 = 2 November. The generic pandas parser would read
+# them month-first (= 11 February), so they are handled explicitly.
+_DAY_FIRST_RE = re.compile(r"^\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})(?!\d)")
+
+
+def _parse_day_first_date(value) -> Optional[str]:
+    """'02/11/2026' -> '2026-11-02'; None if not that style or not a valid date."""
+    m = _DAY_FIRST_RE.match(as_text(value))
+    if not m:
+        return None
+    day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not _valid_ymd(year, month, day):
+        return None
+    return f"{year:04d}-{month:02d}-{day:02d}"
+
+
 def parse_po_date(
     series: pd.Series,
     fix_swapped: bool = True,
@@ -446,6 +477,8 @@ def parse_po_date(
     legacy_pos = []
     for i in other_pos:
         named = _parse_named_month_date(source[i])
+        if named is None:
+            named = _parse_day_first_date(source[i])
         if named is not None:
             values[i] = named
         else:
@@ -1632,7 +1665,7 @@ def _load_sheet_df(
 
 # Bump when the mapping/cleaning logic changes: invalidates jobs cached in a
 # running session (a hot-reloaded app would otherwise keep serving old results).
-_JOB_LOGIC_VERSION = 2
+_JOB_LOGIC_VERSION = 3
 
 
 def _pick_scope(job_key: str) -> str:
