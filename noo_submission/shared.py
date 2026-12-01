@@ -1222,18 +1222,27 @@ def pasang_dropdown_otomatis():
 (function(){
   var W = window.parent; if (!W || W.__skpDdInit) return; W.__skpDdInit = true;
   var D = W.document, antre = false;
+  var kanvas = D.createElement('canvas').getContext('2d');
   function sesuaikan(pop){
     try {
       var opsi = pop.querySelectorAll('[role="option"]');
       if (!opsi.length) return;
       var maks = 0;
-      opsi.forEach(function(o){ maks = Math.max(maks, o.scrollWidth); });
+      opsi.forEach(function(o){
+        // ukur teks langsung dengan font opsi itu sendiri (tidak terpengaruh teks yang terpotong / lebar kontainer)
+        kanvas.font = W.getComputedStyle(o).font;
+        maks = Math.max(maks, kanvas.measureText((o.textContent || '').trim()).width);
+      });
       var kiri = pop.getBoundingClientRect().left;
       var tersedia = Math.max(220, W.innerWidth - kiri - 12);
-      var lebar = Math.min(Math.max(maks + 36, 200), tersedia);
+      var lebar = Math.min(Math.max(maks + 56, 200), tersedia);
       pop.style.setProperty('width', lebar + 'px', 'important');
       pop.style.setProperty('min-width', '200px', 'important');
       pop.style.setProperty('max-width', '96vw', 'important');
+      pop.setAttribute('data-skp-lebar', Math.round(lebar));          // untuk diagnosa lewat Inspect
+      // lapisan daftar di dalam popup (lebar inline bawaan Streamlit sempit) dipaksa mengikuti popup
+      pop.querySelectorAll('ul, [data-testid="stSelectboxVirtualDropdown"], [data-testid="stSelectboxVirtualDropdown"] > div')
+         .forEach(function(el){ el.style.setProperty('width', '100%', 'important'); el.style.setProperty('min-width', '0', 'important'); });
     } catch(e) {}
   }
   function pindai(){ antre = false; D.querySelectorAll('div[data-baseweb="popover"]').forEach(sesuaikan); }
