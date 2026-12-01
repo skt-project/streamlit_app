@@ -197,6 +197,8 @@ DATA_STORE_TYPE = [
     {"Channel": "MT",  "Store Type": "Wholesale"},
 ]
 JENIS_TOKO_DEFAULT = [d["Store Type"] for d in DATA_STORE_TYPE]
+# Channel ditentukan dari Store Type yang dipilih user (kolom Channel tidak lagi diisi manual).
+CHANNEL_DARI_STORE_TYPE = {d["Store Type"]: d["Channel"] for d in DATA_STORE_TYPE}
 
 CITY = [
     "Badung","Bangli","Buleleng","Gianyar","Jembrana","Karangasem","Klungkung","Tabanan",

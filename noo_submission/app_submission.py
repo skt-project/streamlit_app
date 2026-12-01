@@ -19,7 +19,7 @@ from feedback import minta_feedback, tampilkan_feedback_jika_diminta
 from tutorial import picu_tutorial_otomatis, buka_tutorial, tampilkan_tutorial_jika_aktif
 from shared import (
     # Constants
-    CITY, JENIS_TOKO_DEFAULT, KOLOM_NOO_OUTPUT, KOLOM_SKU_OUTPUT, KOLOM_SKU_STAGED,
+    CITY, JENIS_TOKO_DEFAULT, CHANNEL_DARI_STORE_TYPE, KOLOM_NOO_OUTPUT, KOLOM_SKU_OUTPUT, KOLOM_SKU_STAGED,
     KOLOM_SKU_TAMPIL, KOLOM_SKU_OPSIONAL, SKU_KOLOM_DB, TABLE_SUBMIT_NOO,
     ZONA_WAKTU, PENGGUNA, STATUS_REVIEW, STATUS_VALID,
     # Supabase
@@ -1530,7 +1530,7 @@ def halaman_pengajuan_noo():
                         "Customer Branch Code":branch_code,
                         "Customer Store Name":str(baris.get("Store Name","")).strip(),   # = Store Name (bukan nama distributor)
                         "Group Name":distri_nama,
-                        "Channel":"GT",
+                        "Channel":CHANNEL_DARI_STORE_TYPE.get(tipe, "GT"),   # lookup dari Store Type
                         "City":kota_pilih,
                         "Store Address":alamat,
                         "SPV":spv,
@@ -1606,7 +1606,7 @@ def halaman_pengajuan_noo():
             @st.fragment
             def _tabel_noo_upload(data_noo_in):
                 ss = st.session_state
-                LEBAR_NOO = [1.7,1.6,1.6,1.0,1.5,1.5,2.0,2.0,1.3,0.8]
+                LEBAR_NOO = [1.7,1.6,1.6,1.0,1.5,1.5,2.0,2.0,1.3]
                 tabel_noo = st.container(key="tabel_noo_scroll")
                 tabel_noo.__enter__()
                 _distri_kode_helper = muat_distri_code_map()
@@ -1622,8 +1622,7 @@ def halaman_pengajuan_noo():
                 header = st.columns(LEBAR_NOO)
                 for kolom, (teks, wajib) in zip(header,[
                     ("Customer Store Code",True),("Store Name",False),("Customer Store Name",True),
-                    ("Brand",False),("City",True),("Store Address",True),("SPV",True),("Sales Name",True),("Store Type",True),
-                    ("Channel",True)]):
+                    ("Brand",False),("City",True),("Store Address",True),("SPV",True),("Sales Name",True),("Store Type",True)]):
                     tanda = ' <b style="color:#ef4f58">*</b>' if wajib else ""
                     kolom.markdown(
                         f'<div style="font-size:13px; line-height:1.3; '
@@ -1656,7 +1655,7 @@ def halaman_pengajuan_noo():
                         csn = _info_distri["distributor"].strip().upper()
                         data_noo.loc[i, "Group Name"] = _info_distri["distributor"].strip()   # ikut tersimpan ke Supabase
                     #EDIT DISINI KOLOM NOO
-                    c_kode,c_nama,c_csn,c_brand,c_city,c_alamat,c_spv,c_sales,c_tipe,c_channel = st.columns(LEBAR_NOO)
+                    c_kode,c_nama,c_csn,c_brand,c_city,c_alamat,c_spv,c_sales,c_tipe = st.columns(LEBAR_NOO)
                     #-------------
                     kode_val = str(baris["Customer Store Code"])
                     c_kode.markdown(f'<div class="catatan-kecil" style="margin-top:8px">{kode_val}</div>', unsafe_allow_html=True)
@@ -1679,7 +1678,7 @@ def halaman_pengajuan_noo():
                     spv_noo, sales_noo = input_spv_sales(csn, f"noo_{i}", c_spv, c_sales, spv_sales_lookup)
                     tipe_noo = c_tipe.selectbox(lbl,OPSI_TIPE,index=IDX_TIPE_DEFAULT,
                                                 label_visibility="collapsed",key=f"noo_tipe_{i}")
-                    channel_noo = c_channel.selectbox(lbl,["GT","MTI"],label_visibility="collapsed",key=f"noo_channel_{i}")
+                    channel_noo = CHANNEL_DARI_STORE_TYPE.get(tipe_noo, "GT")   # Channel = lookup dari Store Type, tidak ditampilkan
                     data_noo.loc[i,"Customer Store Code"] = kode_val
                     data_noo.loc[i,"Customer Store Name"] = csn_noo
                     data_noo.loc[i,"City"]       = city_noo

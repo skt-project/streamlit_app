@@ -267,9 +267,14 @@ def bangun_download_noo(df_view: pd.DataFrame) -> pd.DataFrame:
     kolom_nama = peta.get(norm("Customer Store Name"))
     if not kolom_kode or not kolom_nama:
         return pd.DataFrame(columns=KOLOM_NOO_OUTPUT)
-    raw["_kunci"] = raw[kolom_kode].map(bersih) + "||" + raw[kolom_nama].map(bersih)
+    # Kunci = Store Code + Store Name + Customer Code (brand). Tanpa Customer Code, toko yang sama di dua brand
+    # (mis. 12SUA G2G dan 17SUA NXP) ikut terunduh walau salah satunya difilter dari tabel.
+    kolom_cc = peta.get(norm("Customer Code"))
+    cc_raw   = raw[kolom_cc].map(lambda v: bersih(v).upper()) if kolom_cc else ""
+    raw["_kunci"] = raw[kolom_kode].map(bersih) + "||" + raw[kolom_nama].map(bersih) + "||" + cc_raw
     store_id_app = {
-        bersih(r["Customer Store Code"]) + "||" + bersih(r["Customer Store Name"]): bersih(r["Store ID"])
+        bersih(r["Customer Store Code"]) + "||" + bersih(r["Customer Store Name"]) + "||"
+        + (bersih(r["Customer Code"]).upper() if "Customer Code" in df_view.columns and kolom_cc else ""): bersih(r["Store ID"])
         for _, r in df_view.iterrows()
         if bersih(r["Customer Store Code"]) and bersih(r["Customer Store Name"])
     }
