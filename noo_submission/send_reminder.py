@@ -233,11 +233,27 @@ def get_periode_label(d: date) -> str:
     return f"{BULAN_ID[month - 1]} {year}"
 
 
+# Pergantian referensi periode: email dikirim menjelang akhir bulan (tanggal trigger ~25-29) -> periode = bulan berjalan,
+# deadline = tanggal 1 bulan depan. Kalau tanggal hari ini sudah masuk BULAN BARU (tanggal <= BATAS_HARI_BULAN_BARU, mis. kirim
+# manual / tes / jadwal telat di awal bulan), periode = bulan LALU dan deadline = tanggal 1 bulan ini.
+BATAS_HARI_BULAN_BARU = 15
+
+
+def sudah_ganti_bulan(today: date) -> bool:
+    return today.day <= BATAS_HARI_BULAN_BARU
+
+
+def _label_bulan(year: int, month: int) -> str:
+    year += (month - 1) // 12
+    month = (month - 1) % 12 + 1
+    return f"{BULAN_ID[month - 1]} {year}"
+
+
 def current_periode(today: date) -> str:
-    """Label periode = bulan BERIKUTNYA dari `today` (bulan setelah ganti bulan)."""
-    next_month = today.replace(day=28) + timedelta(days=4)  # lompat pasti ke bulan depan
-    next_month = next_month.replace(day=1)
-    return f"{BULAN_ID[next_month.month - 1]} {next_month.year}"
+    """Label DEADLINE (bulan tempat tanggal 1 jatuh): bulan depan normalnya; bulan ini kalau sudah ganti bulan."""
+    if sudah_ganti_bulan(today):
+        return _label_bulan(today.year, today.month)
+    return _label_bulan(today.year, today.month + 1)
 
 
 # ================= FORMAT EMAIL =================
@@ -324,9 +340,11 @@ def get_credentials() -> Credentials:
     return creds
 
 def periode_bulan_ini(today: date) -> str:
-    """Label periode = bulan berjalan (bulan yang datanya sedang ditutup),
-    dipakai untuk konteks 'Laporan Closing Periode ...'."""
-    return f"{BULAN_ID[today.month - 1]} {today.year}"
+    """Label PERIODE closing yang dilaporkan: bulan berjalan normalnya (menjelang akhir bulan);
+    bulan LALU kalau tanggal hari ini sudah masuk bulan baru."""
+    if sudah_ganti_bulan(today):
+        return get_periode_label(today)           # bulan sebelum bulan ini
+    return _label_bulan(today.year, today.month)
 
 
 def build_message(recipient, cc_list, subject, html_body):

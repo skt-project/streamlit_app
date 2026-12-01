@@ -2356,13 +2356,16 @@ def main():
         if st.button(":material/school: Tutorial", key="btn_tutorial", help="Step-by-step guide for this page"):
             buka_tutorial(ss.halaman_aktif)
     # Chat: balasan BD Support atas feedback user (bulatan merah = jumlah balasan baru)
-    _n_chat = jumlah_baru(user)
-    with st.container(key="chat_kanan"):
-        if st.button(":material/chat: Chat", key="btn_chat_bd", help="Replies from BD Support to your feedback"):
-            dialog_chat_user(user)
-        if _n_chat:
-            st.markdown(f'<span class="chat-badge">{_n_chat if _n_chat < 100 else "99+"}</span>', unsafe_allow_html=True)
-    tampil_welcome = not ss.get("_welcome_done")           # pop-up Welcome: sekali per login (sesudah itu tutorial / feedback boleh muncul)
+    if str(user.get("tagging") or "").strip().upper() != "RSA":      # akun RSA: tombol Chat disembunyikan (menutupi avatar online)
+        _n_chat = jumlah_baru(user)
+        with st.container(key="chat_kanan"):
+            if st.button(":material/chat: Chat", key="btn_chat_bd", help="Replies from BD Support to your feedback"):
+                dialog_chat_user(user)
+            if _n_chat:
+                st.markdown(f'<span class="chat-badge">{_n_chat if _n_chat < 100 else "99+"}</span>', unsafe_allow_html=True)
+    _is_rsa_user = str(user.get("tagging") or "").strip().upper() == "RSA"
+    # pop-up Welcome: sekali per login (sesudah itu tutorial / feedback boleh muncul); akun RSA wajib memilih nama dulu
+    tampil_welcome = (not ss.get("_welcome_done")) or (_is_rsa_user and not ss.get("rsa_nama"))
     if tampil_welcome:
         ss["_welcome_done"] = True
     else:
@@ -2375,7 +2378,7 @@ def main():
      "history": halaman_history}[ss.halaman_aktif]()
 
     if tampil_welcome:
-        dialog_welcome(user, indo=True)
+        dialog_welcome(user, indo=True, pilih_rsa=_is_rsa_user)     # RSA: ada dropdown nama RSA (tampil di tooltip avatar online)
     elif ss.pop("_buka_help_dari_welcome", False):
         dialog_help_support()                 # dari tombol "Buka Help & Support" di pop-up Welcome
     elif ss.get("fb_wajib"):
