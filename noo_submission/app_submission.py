@@ -1453,14 +1453,11 @@ def halaman_pengajuan_noo():
                         set_keterangan_noo("warning","Data sudah pernah di-submit.")
                     else:
                         with st.spinner("Memeriksa duplikat..."):
-                            dup_in, g_in   = sb_cari_duplikat_kode(TABLE_SUBMIT_NOO, kode_list,"Customer Store Code")
-                            dup_hi, g_hi   = bq_cari_duplikat_kode(kode_list)
-                            duplikat = dup_in | dup_hi
-                            gagal    = g_in  | g_hi
+                            dup_idx, gagal, duplikat = cari_duplikat_noo_per_brand(df_bulk)
                         if gagal:
                             set_keterangan_noo("error","Submit dibatalkan — gagal memeriksa: " + ", ".join(sorted(gagal)))
                         else:
-                            mask_dup   = df_bulk["Customer Store Code"].astype(str).str.strip().isin(duplikat)
+                            mask_dup   = df_bulk.index.isin(list(dup_idx))
                             data_bersih   = df_bulk[~mask_dup]
                             data_dilewati = df_bulk[mask_dup]
                             if data_bersih.empty:
@@ -1606,14 +1603,11 @@ def halaman_pengajuan_noo():
             set_keterangan_noo("warning","Sudah pernah di-submit. Ubah datanya atau upload file baru.")
         else:
             with st.spinner("Memeriksa duplikat..."):
-                dup_in, g_in = sb_cari_duplikat_kode(TABLE_SUBMIT_NOO, kode_list,"Customer Store Code")
-                dup_hi, g_hi = bq_cari_duplikat_kode(kode_list)
-                duplikat = dup_in | dup_hi
-                gagal    = g_in  | g_hi
+                dup_idx, gagal, duplikat = cari_duplikat_noo_per_brand(data_noo)
             if gagal:
                 set_keterangan_noo("error","Dibatalkan — gagal memverifikasi: " + ", ".join(sorted(gagal)))
             else:
-                mask_dup      = data_noo["Customer Store Code"].astype(str).str.strip().isin(duplikat)
+                mask_dup      = data_noo.index.isin(list(dup_idx))
                 data_bersih   = data_noo[~mask_dup]
                 data_dilewati = data_noo[mask_dup]
                 if data_bersih.empty:
@@ -2254,6 +2248,37 @@ def _history_noo():
 # MAIN
 # ═════════════════════════════════════════════════════════════════════════════
 
+def cari_duplikat_noo_per_brand(df: pd.DataFrame):
+    """Cek duplikat Customer Store Code PER BRAND (Customer Code 12 = G2G, 17 = NXP/BB): toko yang sama di brand
+    berbeda bukan duplikat. Return (set indeks baris duplikat, set kode gagal dicek, daftar label untuk pesan)."""
+    kode = df["Customer Store Code"].astype(str).str.strip()
+    brand = df["Customer Code"].astype(str).str.strip().str[:2]
+    dup_idx, gagal = set(), set()
+    # 1) Supabase INPUT_NOO: kode sama DAN brand sama
+    for kd in sorted({k for k in kode if k}):
+        try:
+            r = requests.get(f"{_shared.SUPABASE_URL}/rest/v1/{TABLE_SUBMIT_NOO}",
+                             headers={**_shared._SB_HEADERS, "Prefer": ""},
+                             params={"select": '"Customer Store Code","Customer Code"',
+                                     "Customer Store Code": f"ilike.{kd}", "limit": 100}, timeout=10)
+            if not r.ok:
+                gagal.add(kd); continue
+            brand_ada = {str(x.get("Customer Code") or "").strip()[:2] for x in r.json()}
+        except Exception:
+            gagal.add(kd); continue
+        for i in df.index[kode == kd]:
+            if brand[i] in brand_ada or "" in brand_ada:      # data lama tanpa Customer Code dianggap bentrok
+                dup_idx.add(i)
+    # 2) Master BigQuery: kolom kode yang dicek (dst_id_g2g) hanya milik brand G2G -> hanya baris G2G yang dibandingkan
+    baris_g2g = [i for i in df.index if brand[i] == "12"]
+    if baris_g2g:
+        dup_bq, g_bq = bq_cari_duplikat_kode([kode[i] for i in baris_g2g])
+        gagal |= g_bq
+        dup_up = {d.upper() for d in dup_bq}
+        dup_idx |= {i for i in baris_g2g if kode[i].upper() in dup_up}
+    label = sorted({f"{kode[i]} ({'G2G' if brand[i] == '12' else 'NXP/BB' if brand[i] == '17' else brand[i]})" for i in dup_idx})
+    return dup_idx, gagal, label
+
 def nama_pengguna(user: dict) -> str:
     uname = str(user.get("username", "")).strip()
     if user.get("tagging") in ("RSA", "BD SUPPORT"):
@@ -2279,6 +2304,12 @@ def main():
         st.error(f"CSS tidak ketemu di: {CSS_PATH}")
     if ss.get("pesan_toast"):
         _shared.tampilkan_toast_warna(ss.pop("pesan_toast"), ss.pop("pesan_toast_icon", ":material/check_circle:"))
+    if str(user.get("tagging") or "").strip().upper() == "RSA":
+        try:
+            from presence import render_presence      # avatar siapa saja yang sedang online (kanan atas), khusus akun RSA
+            render_presence(user)
+        except Exception:
+            pass
 
     with st.sidebar:
         # Profil user (di atas judul): avatar inisial + kode/nama + badge peran berwarna
