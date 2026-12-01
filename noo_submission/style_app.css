@@ -1189,3 +1189,15 @@ body div[data-baseweb="popover"] li * {
 }
 .st-key-notif_kanan button p { color: #b45309 !important; font-weight: 700 !important; font-size: 12px !important; }
 .st-key-notif_kanan button:hover { background: #ffedc7 !important; border-color: #efc878 !important; }
+
+/* Dropdown Store ID (BD & RSA NOO Check / SPV Confirmation): label "Store ID - Store Name" panjang.
+   Selector diperluas ke list virtual Streamlit (tanpa role=listbox) supaya popup tidak terkunci 240px. */
+body div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdown"]),
+body div[data-baseweb="popover"]:has([role="option"]),
+body div[data-baseweb="popover"]:has(ul[role="listbox"]) {
+  width: 460px !important; min-width: 380px !important; max-width: 92vw !important;
+}
+body div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdown"]) [role="option"],
+body div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdown"]) [role="option"] * {
+  white-space: nowrap !important; overflow: visible !important; text-overflow: clip !important;
+}
