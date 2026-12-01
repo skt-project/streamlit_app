@@ -1584,6 +1584,23 @@ def cari_kolom_keterangan_failure(df_mentah: pd.DataFrame) -> str:
     raise KeyError("Failure reason column not found. Columns searched: "
                    + ", ".join(KEMUNGKINAN_KOLOM_KETERANGAN_FAILURE))
 
+def _kolom_failure_cocok(df_mentah: pd.DataFrame) -> list:
+    """Semua kolom alasan failure (nama bisa beda antar file, mis. spasi/newline/bahasa)."""
+    hasil = []
+    for c in df_mentah.columns:
+        n = re.sub(r"\s+", "", str(c).lower())
+        if "failurereason" in n or "失败原因" in n:
+            hasil.append(c)
+    return hasil
+
+def ambil_keterangan_failure(df_mentah: pd.DataFrame) -> pd.Series:
+    """Gabungkan semua kolom failure reason (hasil concat banyak file bisa punya nama kolom berbeda)."""
+    kolom = _kolom_failure_cocok(df_mentah)
+    if not kolom:
+        kolom = [cari_kolom_keterangan_failure(df_mentah)]
+    teks = df_mentah[kolom].fillna("").astype(str)
+    return teks.apply(lambda s: " ".join(x for x in s if x.strip() and x.strip().lower() != "nan"), axis=1)
+
 def ambil_baris_unik(df: pd.DataFrame, kolom_kunci: str, kolom_brand: str = None) -> pd.DataFrame:
     df = df.copy()
     df["_kunci_bersih"] = df[kolom_kunci].astype(str).str.strip().str.upper()
@@ -1595,9 +1612,8 @@ def ambil_baris_unik(df: pd.DataFrame, kolom_kunci: str, kolom_brand: str = None
     return df.drop(columns="_kunci_bersih").reset_index(drop=True)
 
 def pivot_sku_mapping(df_mentah: pd.DataFrame) -> pd.DataFrame:
-    kolom_keterangan = cari_kolom_keterangan_failure(df_mentah)
-    keterangan = df_mentah[kolom_keterangan].astype(str)
-    baris_sku  = df_mentah[keterangan.str.contains(KATA_KUNCI_SKU, case=False, na=False)]
+    keterangan = ambil_keterangan_failure(df_mentah)
+    baris_sku = df_mentah[keterangan.str.contains(KATA_KUNCI_SKU, case=False, na=False)]
     baris_sku  = ambil_baris_unik(baris_sku, KOLOM_KUNCI_UNIK_SKU)
     hasil = pd.DataFrame()
     for kolom_output, kolom_sumber in MAPPING_KOLOM_SKU.items():
@@ -1605,9 +1621,8 @@ def pivot_sku_mapping(df_mentah: pd.DataFrame) -> pd.DataFrame:
     return hasil[KOLOM_SKU_OUTPUT]
 
 def pivot_noo(df_mentah: pd.DataFrame) -> pd.DataFrame:
-    kolom_keterangan = cari_kolom_keterangan_failure(df_mentah)
-    keterangan = df_mentah[kolom_keterangan].astype(str)
-    baris_noo  = df_mentah[keterangan.str.contains(KATA_KUNCI_NOO, case=False, na=False)]
+    keterangan = ambil_keterangan_failure(df_mentah)
+    baris_noo = df_mentah[keterangan.str.contains(KATA_KUNCI_NOO, case=False, na=False)]
     baris_noo  = ambil_baris_unik(baris_noo, KOLOM_KUNCI_UNIK_NOO, "Customer Code")
     hasil = pd.DataFrame()
     for kolom_output, kolom_sumber in MAPPING_KOLOM_NOO.items():
