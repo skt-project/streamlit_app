@@ -1867,10 +1867,10 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
         st.caption(f"Logged in as SPV code {str(ss.user.get('username', '')).upper()}"
                    f" · distributor: {kunci_distri or '-'}")
     if kunci_distri is None:       # RSA / BD Support: filter Region (kolom J sheet Distributor Mapping) menyaring pilihan Distributor
-        c_filter_region, c_distributor, c_region, c_refresh_spv = st.columns([1.1,1.6,1.4,0.8])
+        c_filter_region, c_distributor, c_region, c_refresh_spv = st.columns([1.0,2.7,1.4,0.8])
     else:
         c_filter_region = None
-        c_distributor, c_region, c_refresh_spv, _ = st.columns([1.6,1.4,0.8,1.2])
+        c_distributor, c_region, c_refresh_spv, _ = st.columns([2.7,1.4,0.8,1.0])
     with c_distributor:
         if kunci_distri is None:
             _pilih_region = st.session_state.get("region_filter_spv", "All regions")
@@ -2261,7 +2261,7 @@ def _filter_company_customer(out: pd.DataFrame, kolom: str, kolom_distri: str, k
     m = pd.Series(True, index=out.index)
     # Filter Region (kolom J sheet Distributor Mapping) hanya untuk akun yang melihat banyak distributor (RSA / BD Support)
     if distributor_terkunci(st.session_state.get("user")) is None:
-        c0, c1, c2 = st.columns([1, 1.5, 1.5])
+        c0, c1, c2 = st.columns([0.9, 2.6, 1.2])
         reg_map = {d: _shared.region_grup(d) for d in cc.unique() if d}
         sem_r = "All regions"
         pilih_r = c0.selectbox("Region", [sem_r] + sorted({r for r in reg_map.values() if r}), key=f"{key}_region")
@@ -2269,7 +2269,7 @@ def _filter_company_customer(out: pd.DataFrame, kolom: str, kolom_distri: str, k
             m &= cc.map(lambda d: reg_map.get(d, "")) == pilih_r
         distri_opsi = sorted(x for x in cc[m].unique() if x)
     else:
-        c1, c2 = st.columns(2)
+        c1, c2 = st.columns([2.2, 1])
         distri_opsi = sorted(x for x in cc.unique() if x)
     sem_cc = "All distributors"
     pilih_cc = c1.selectbox("Distributor", [sem_cc] + distri_opsi, key=f"{key}_distri")

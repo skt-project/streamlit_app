@@ -722,7 +722,8 @@ def tab_noo():
     _baris = [_tampil[i:i + 6] for i in range(0, len(_tampil), 6)] or [[]]
     for i, chunk in enumerate(_baris):
         terakhir = i == len(_baris) - 1
-        cols = st.columns([1] * 6 + [1.1], vertical_alignment="bottom")
+        # lebar kolom per filter: Distributor lebih lebar supaya nama panjang terbaca (popup dropdown selebar kotaknya)
+        cols = st.columns([LEBAR_FILTER.get(k, 1) for k in chunk] + [1] * (6 - len(chunk)) + [1.1], vertical_alignment="bottom")
         for c, k in zip(cols, chunk):
             _w[k](c)
         if terakhir:
@@ -1190,6 +1191,8 @@ KUNCI_NOO    = ("f_tgl_awal", "f_tgl_akhir", "f_region", "f_distri", "f_brand", 
 NOO_FILTER_DAFTAR = [("dari", "Date from"), ("sampai", "Date to"), ("region", "Region"), ("distri", "Distributor"),
                      ("brand", "Brand"), ("status", "Status"), ("cc", "Customer Code"), ("city", "City"), ("tipe", "Store Type")]
 NOO_FILTER_AWAL = {"dari", "sampai", "region", "distri", "brand", "status"}       # tampil secara default
+# bobot lebar kolom filter (default 1): nama distributor / customer panjang, popup dropdown selebar kotaknya
+LEBAR_FILTER = {"distri": 2.4, "nama": 2.4, "cc": 1.3, "prod": 1.6}
 KUNCI_SKU    = ("sku_f_region", "sku_f_nama", "sku_f_brand", "sku_f_tagging", "sku_f_dari", "sku_f_sampai", "sku_select_all",
                 "sku_f_cc", "sku_f_prod")
 
@@ -1593,10 +1596,11 @@ def _tab_sku():
             # Letak sama seperti tab NOO: link More/Hide Filters di kolom paling kanan baris terakhir (setelah 6 slot filter).
             # Reset menempati slot tepat setelah filter terakhir; kalau baris penuh (6 filter), Reset diberi kolom sendiri sebelum link.
             penuh = len(chunk) == 6
+            _lb = [LEBAR_FILTER.get(k, 1) for k in chunk] + [1] * (6 - len(chunk))     # Customer Store Name lebih lebar
             if terakhir:
-                cols = st.columns([1] * 6 + ([0.7, 1.1] if penuh else [1.1]), vertical_alignment="bottom")
+                cols = st.columns(_lb + ([0.7, 1.1] if penuh else [1.1]), vertical_alignment="bottom")
             else:
-                cols = st.columns([1] * 6 + [1.1], vertical_alignment="bottom")
+                cols = st.columns(_lb + [1.1], vertical_alignment="bottom")
             for c, k in zip(cols, chunk):
                 _w[k](c)
             if terakhir:
@@ -2807,7 +2811,7 @@ def halaman_dashboard():
         df_sku["_brand"] = df_sku[col_cc_sku].astype(str).apply(_brand_dari_cc)
 
     st.markdown('<div style="height:4px"></div>', unsafe_allow_html=True)
-    f0,f1,f2,f3,f4,f5 = st.columns([1,1,1,1,1,0.7])
+    f0,f1,f2,f3,f4,f5 = st.columns([1,2,1,1,1,0.7])      # kolom Distributor lebih lebar (nama panjang)
     # Region = kolom J sheet Distributor Mapping (Region 1..5); memfilter NOO, SKU, dan pilihan Distributor
     f_region   = f0.selectbox("Region", ["All Region"] + _shared.daftar_region(), key="dash_region")
     distri_opts = ["All Distributor"] + [d for d in daftar_distributor()          # dari Distributor Mapping, Status = Active
