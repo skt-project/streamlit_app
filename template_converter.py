@@ -201,6 +201,15 @@ def series_as_text(series: pd.Series) -> pd.Series:
     return series.map(as_text, na_action=None).astype("string")
 
 
+def norm_col(value) -> str:
+    """Canonical column name: NFKC (folds NBSP etc.), collapsed whitespace, lowercase."""
+    import unicodedata
+    text = "" if value is None else str(value)
+    text = unicodedata.normalize("NFKC", text)
+    text = text.replace("​", "").replace("﻿", "")
+    return " ".join(text.split()).lower()
+
+
 def uniquify_column_names(columns) -> List[str]:
     """Make headers unique the way pandas mangles duplicates (name, name.1, name.2).
 
@@ -1081,12 +1090,12 @@ def intelligent_mapping(
     failed_columns = []
 
     df = df.copy()
-    df.columns = uniquify_column_names([col.lower() for col in df.columns])
+    df.columns = uniquify_column_names([norm_col(col) for col in df.columns])
     df = force_text_columns(df)
-    mapping_lower = {k: v.lower() for k, v in mapping.items()}
+    mapping_lower = {k: norm_col(v) for k, v in mapping.items()}
     # User-picked columns win over the stored config (and skip fuzzy matching).
     for target_col, source_col in (manual_mapping or {}).items():
-        mapping_lower[target_col] = str(source_col).lower()
+        mapping_lower[target_col] = norm_col(source_col)
 
     for col in FIXED_FIRST_5:
         out[col] = [static_fields.get(col, "")] * len(df)
@@ -1642,6 +1651,35 @@ def detect_header_row(df: pd.DataFrame, mapping: Dict[str, str], scan_rows: int 
     return 1
 
 
+def merge_split_header(df: pd.DataFrame, mapping: Dict[str, str]) -> pd.DataFrame:
+    """Handle two-row headers: some names sit in the header row, others one row below.
+
+    Columns named ``unnamed: N`` are renamed from the first data row, but only
+    when that cell equals a source column the distributor config expects. If
+    anything was renamed, that first data row is consumed (dropped).
+    """
+    if df.empty:
+        return df
+    expected = {norm_col(v) for v in mapping.values() if v}
+    existing = {norm_col(c) for c in df.columns}
+    first = df.iloc[0].tolist()
+    new_cols = list(df.columns)
+    renamed = False
+    for i, col in enumerate(df.columns):
+        if not norm_col(col).startswith("unnamed:"):
+            continue
+        cand = norm_col(as_text(first[i]))
+        if cand and cand in expected and cand not in existing:
+            new_cols[i] = cand
+            existing.add(cand)
+            renamed = True
+    if not renamed:
+        return df
+    out = df.iloc[1:].reset_index(drop=True)
+    out.columns = uniquify_column_names(new_cols)
+    return out
+
+
 def _load_sheet_df(
     uploaded, file_key: str, sheet: Optional[str], header_row: int = 1
 ) -> pd.DataFrame:
@@ -1665,7 +1703,7 @@ def _load_sheet_df(
 
 # Bump when the mapping/cleaning logic changes: invalidates jobs cached in a
 # running session (a hot-reloaded app would otherwise keep serving old results).
-_JOB_LOGIC_VERSION = 3
+_JOB_LOGIC_VERSION = 4
 
 
 def _pick_scope(job_key: str) -> str:
@@ -1787,7 +1825,9 @@ def _render_standard_job(job: Dict, cfg: Dict) -> None:
                 "Status": (
                     "Manual"
                     if target in job["manual_mapping"]
-                    else "Mapped" if target in cfg["mapping"] else "Fuzzy Match"
+                    else "Mapped"
+                    if target in cfg["mapping"] and norm_col(cfg["mapping"][target]) == source
+                    else "Fuzzy Match"
                 ),
             }
             for target, source in job["effective_map"].items()
@@ -2091,7 +2131,9 @@ def _render_standard_file(dist: str, uploaded, shared_picks: bool = False) -> Tu
                     help="Row that holds the column names. Auto-detected; "
                          "change it if the file has title rows above the header.",
                 )
-                df = _load_sheet_df(uploaded, file_key, sheet, int(hdr_row))
+                df = merge_split_header(
+                    _load_sheet_df(uploaded, file_key, sheet, int(hdr_row)), cfg["mapping"]
+                )
             except Exception as e:
                 st.error(f"Error reading the uploaded file: {e}")
                 continue
