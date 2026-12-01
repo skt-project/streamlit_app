@@ -76,15 +76,15 @@ Password tidak bisa diganti sendiri secara langsung: permintaan harus **disetuju
         ("toast", "FYI: Arti notifikasi (toast) di pojok kanan atas",
          """Setelah Anda menyimpan atau mengirim data, notifikasi kecil muncul di **kanan atas** dan hilang sendiri sekitar 5 detik.
 
-1. :green[**Hijau &#10003;**] = :green[**berhasil**]. Contoh: *SKU Mapping saved - 12 rows*.
-2. :red[**Merah &#9888;**] = :red[**gagal atau ada yang tidak tersimpan**]. Contoh: *Duplicate found. Nothing saved.*, *All rows already exist in sku_mapping*, atau *Cancelled - could not check duplicates*.
-3. Kalau tertulis **"N duplicates skipped"**, sebagian baris sudah ada di database dan dilewati. Sisanya tetap tersimpan.
+1. :green[**Hijau &#10003;**] = :green[**berhasil**]. Contoh: *SKU Mapping tersimpan — 12 baris*.
+2. :red[**Merah &#9888;**] = :red[**gagal atau ada yang tidak tersimpan**]. Contoh: *Ditemukan duplikat. Tidak ada yang tersimpan.*, *Semua baris sudah ada di sku_mapping. Tidak ada yang tersimpan.*, atau *Dibatalkan — gagal memeriksa duplikat*.
+3. Kalau tertulis **"N duplikat dilewati"**, sebagian baris sudah ada di database dan dilewati. Sisanya tetap tersimpan.
 4. Terlewat membacanya? Cek **History** untuk memastikan data sudah masuk."""),
         ("pesan_form", "FYI: Pesan peringatan di bawah form",
          """Selain toast, ada kotak pesan yang muncul **di bawah form** saat ada yang perlu dibenahi:
 
-1. :red[**Merah**] = **ditolak, tidak ada yang tersimpan**. Contoh: *Save cancelled - already in sku_mapping: ...* artinya kombinasi **Customer Code + Product** itu **sudah ada** di database. Hapus atau ubah barisnya, lalu simpan lagi.
-2. :orange[**Kuning**] = **ada yang kurang**. Contoh: *Customer Product Code is required* (isi kodenya atau centang **Same as Product**), atau *rows have no Product yet* (pilih Product dulu).
+1. :red[**Merah**] = **ditolak, tidak ada yang tersimpan**. Contoh: *Simpan dibatalkan — sudah ada di sku_mapping: ...* artinya kombinasi **Customer Code + Product** itu **sudah ada** di database. Hapus atau ubah barisnya, lalu simpan lagi.
+2. :orange[**Kuning**] = **ada yang kurang**. Contoh: *Customer Product Code wajib diisi* (isi kodenya atau centang **Same as Product**), atau *baris terpilih belum punya Product* (pilih Product dulu).
 3. :blue[**Biru**] = **info**. Contoh: baris bertanda **Suggested** dicocokkan otomatis, jadi cek ulang sebelum disimpan.
 4. Tombol submit **terkunci** selama masih ada pesan merah atau kuning yang belum dibereskan. Setelah semuanya beres, tombol aktif lagi."""),
         ("upload", "Upload Failure List",
@@ -397,8 +397,8 @@ ILUSTRASI = {
         '<div style="display:flex;gap:8px"><div class="pill a">Tutorial</div><div class="pill b hl">Help &amp; Support</div></div></div>'
         '<div class="cap" style="margin:8px 0 0">Upload Failure List file to process data.</div>'),
     "toast": _mk(
-        '<div class="tst ok2"><b>&#10003;</b>&nbsp; SKU Mapping saved &mdash; 12 rows</div>'
-        '<div class="tst er"><b>&#9888;</b>&nbsp; Duplicate found. Nothing saved.</div>'
+        '<div class="tst ok2"><b>&#10003;</b>&nbsp; SKU Mapping tersimpan &mdash; 12 baris</div>'
+        '<div class="tst er"><b>&#9888;</b>&nbsp; Ditemukan duplikat. Tidak ada yang tersimpan.</div>'
         '<div class="cap" style="text-align:right;margin:0">Muncul di kanan atas, hilang sendiri</div>'),
     "sku_ref": _mk(
         '<table class="tb"><tr><th>Customer SKU Name</th><th>Product Description (Reference)</th><th>Product</th></tr>'
@@ -406,13 +406,13 @@ ILUSTRASI = {
         '<td><div class="sel-sm hl"><span>Hydra Serum 30ml</span><span>&#9662;</span></div></td>'
         '<td><div class="sel-sm fillv"><span>G2G-123</span><span>&#9662;</span></div></td></tr></table>'),
     "pesan_form": _mk(
-        '<div class="al e">Save cancelled &mdash; already in sku_mapping: 1712345/G2G-123</div>'
-        '<div class="al w">Customer Product Code is required. Fill it in, or tick &#39;Same as Product&#39;.</div>'
-        '<div class="al i">Rows marked Suggested were auto-matched. Please double-check them.</div>'),
+        '<div class="al e">Simpan dibatalkan &mdash; sudah ada di sku_mapping: 1712345/G2G-123</div>'
+        '<div class="al w">Customer Product Code wajib diisi. Isi kodenya, atau centang &#39;Same as Product&#39;.</div>'
+        '<div class="al i">Baris bertanda Suggested dicocokkan otomatis. Mohon periksa kembali.</div>'),
     "fix_cc": _mk(
         '<table class="tb"><tr><th>Customer Code</th><th>Product</th></tr>'
         '<tr><td><span style="color:#8a1c27;font-weight:700">17</span>XXXXX &rarr; <span class="fillv" style="font-weight:700;padding:1px 3px;border-radius:4px">12</span>XXXXX</td><td>G2G-123</td></tr></table>'
-        '<div class="al e" style="margin-top:8px">1 row(s) have an invalid Customer Code prefix (G2G- products must use 12, all others must use 17).</div>'
+        '<div class="al e" style="margin-top:8px">1 baris punya awalan Customer Code yang salah (product G2G- harus 12, selain itu harus 17).</div>'
         + _bt("Fix Customer Code", hl=True, cur=True, flex=0).replace('style="flex:0"', 'style="width:170px"')),
     "menu": _mk(
         '<div style="display:flex;gap:10px"><div class="side">'

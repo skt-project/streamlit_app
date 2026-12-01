@@ -592,32 +592,32 @@ def _sku_tambah_baris(map_raw: dict, map_produk: dict):
     produk  = _sku_str(ss.get("sku_in_produk",""))
     kode_sku = _sku_str(ss.get("sku_in_kode",""))
     if not kode_sku:
-        ss.sku_msg = ("warning","Customer Product Code is required. Fill it in, or tick 'Same as Product'.")
+        ss.sku_msg = ("warning","Customer Product Code wajib diisi. Isi kodenya, atau centang 'Same as Product'.")
         return
     if not (distri and produk):
-        ss.sku_msg = ("warning","Distributor and Product are required.")
+        ss.sku_msg = ("warning","Distributor dan Product wajib diisi.")
         return
     cc = bangun_customer_code(map_raw.get(distri,""), produk)
     if not cc:
-        ss.sku_msg = ("error",f"Customer Code (column G) is empty for distributor: {distri}")
+        ss.sku_msg = ("error",f"Customer Code (kolom G) kosong untuk distributor: {distri}")
         return
     kunci_baru = _sku_kunci(cc, produk)
     if any(_sku_kunci(r["Customer Code"],r["Product"]) == kunci_baru for r in ss.sku_staged):
-        _sku_peringatan(f"Duplicate: {cc} / {produk} is already in the staged rows.")
+        _sku_peringatan(f"Duplikat: {cc} / {produk} sudah ada di baris yang disiapkan.")
         return
     dup_db, _ = sb_cari_duplikat_sku("sku_mapping", [(cc, produk)])
     if kunci_baru in dup_db:
-        _sku_peringatan(f"Duplicate: {cc} / {produk} already exists in sku_mapping.")
+        _sku_peringatan(f"Duplikat: {cc} / {produk} sudah ada di sku_mapping.")
         return
     nama_cust = muat_distri_customer_name().get(distri,"")
     if not nama_cust:
-        ss.sku_msg = ("error",f"Customer Name is empty for distributor: {distri}")
+        ss.sku_msg = ("error",f"Customer Name kosong untuk distributor: {distri}")
         return
     nama_produk = cari_nama_produk(produk, map_produk)
     if not nama_produk:
         contoh = ", ".join(list(map_produk)[:3])
-        ss.sku_msg = ("error",f"Product '{produk}' not found in {SHEET_PRODUCT}. "
-                              f"{len(map_produk)} products loaded (e.g. {contoh}).")
+        ss.sku_msg = ("error",f"Product '{produk}' tidak ditemukan di {SHEET_PRODUCT}. "
+                              f"{len(map_produk)} product terbaca (mis. {contoh}).")
         return
     ss.sku_staged.append({
         "Pilih":False,"Distributor":distri,"Customer Code":cc,"Customer Name":nama_cust,
@@ -640,21 +640,21 @@ def render_manual_sku():
     try:
         map_raw = muat_distri_customer_code_raw()
     except Exception as e:
-        st.error(f"Failed to read Distributor Mapping sheet: {e}"); return
+        st.error(f"Gagal membaca sheet Distributor Mapping: {e}"); return
     if not map_raw:
-        st.warning("Distributor Mapping sheet is empty or column G is missing."); return
+        st.warning("Sheet Distributor Mapping kosong atau kolom G tidak ada."); return
     map_nama = muat_distri_customer_name()
     try:
         map_produk = muat_produk_lookup(SHEET_PRODUCT)
     except Exception as e:
-        st.error(f"Failed to read {SHEET_PRODUCT}: {e}"); return
+        st.error(f"Gagal membaca {SHEET_PRODUCT}: {e}"); return
     if not map_produk:
-        st.warning(f"{SHEET_PRODUCT} is empty."); return
+        st.warning(f"{SHEET_PRODUCT} kosong."); return
 
     with st.expander(":material/edit_note: Manual Input, 1 by 1 row",
                      expanded=bool(ss.sku_staged) or ss.sku_last_batch is not None):
         if ss.sku_last_batch is not None:
-            st.success(f"{ss.sku_last_n} rows saved to sku_mapping")
+            st.success(f"{ss.sku_last_n} baris tersimpan ke sku_mapping")
             if ss.sku_last_batch:
                 df_batch = pd.DataFrame(ss.sku_last_batch)
                 if "created_at" in df_batch.columns:
@@ -690,7 +690,7 @@ def render_manual_sku():
             {"warning":st.warning,"error":st.error}.get(pesan[0],st.info)(pesan[1])
 
         if not ss.sku_staged:
-            st.info("No staged rows yet."); return
+            st.info("Belum ada baris yang disiapkan."); return
 
         st.caption(f"Step 2 — Review staged rows ({len(ss.sku_staged)}). Edit or tick to delete.")
         df_base = pd.DataFrame(ss.sku_staged, columns=KOLOM_SKU_STAGED)
@@ -744,7 +744,7 @@ def render_manual_sku():
                 ss.sku_editor_key += 1
                 st.rerun()
             else:
-                st.warning("No rows selected.")
+                st.warning("Belum ada baris yang dipilih.")
         if c_kosongkan.button("Clear All", key="sku_kosongkan", width="stretch"):
             ss.sku_staged = []
             ss.sku_editor_key += 1
@@ -755,39 +755,39 @@ def render_manual_sku():
             kurang = [k for k in ("Distributor","Customer Code","Customer Name","Product",
                                   "Customer Product Code","Customer Product Name") if not r[k]]
             if kurang:
-                masalah.append(f"Row {n}: missing {', '.join(kurang)}")
+                masalah.append(f"Baris {n}: {', '.join(kurang)} belum diisi")
         posisi = {}
         for n, r in enumerate(rows_now,1):
             if r["Customer Code"] and r["Product"]:
                 posisi.setdefault(_sku_kunci(r["Customer Code"],r["Product"]),[]).append(n)
         for (cc_k,pr_k), nomor in posisi.items():
             if len(nomor) > 1:
-                masalah.append(f"Duplicate {cc_k}/{pr_k} in rows {', '.join(map(str,nomor))}")
+                masalah.append(f"Duplikat {cc_k}/{pr_k} di baris {', '.join(map(str,nomor))}")
         if masalah:
-            st.warning("Fix before saving: " + " | ".join(masalah))
+            st.warning("Perbaiki dulu sebelum menyimpan: " + " | ".join(masalah))
 
         if st.button(":material/send: Save All to Supabase", type="primary", width="stretch",
                      key="sku_submit", disabled=bool(masalah)):
-            with st.spinner("Checking for duplicates..."):
+            with st.spinner("Memeriksa duplikat..."):
                 dup_db, gagal_cek = sb_cari_duplikat_sku(
                     "sku_mapping", [(r["Customer Code"],r["Product"]) for r in rows_now])
             if gagal_cek:
-                ss.sku_msg = ("error","Save cancelled — could not check duplicates for: "
+                ss.sku_msg = ("error","Simpan dibatalkan — gagal memeriksa duplikat untuk: "
                                       + ", ".join(sorted(gagal_cek)))
                 st.rerun()
             baris_dup = [r for r in rows_now if _sku_kunci(r["Customer Code"],r["Product"]) in dup_db]
             if baris_dup:
                 daftar_dup = ", ".join(f"{r['Customer Code']}/{r['Product']}" for r in baris_dup)
-                ss.sku_msg = ("error",f"Save cancelled — already in sku_mapping: {daftar_dup}")
-                ss.pesan_toast = "Duplicate found. Nothing saved."; ss.pesan_toast_icon = ":material/warning:"
+                ss.sku_msg = ("error",f"Simpan dibatalkan — sudah ada di sku_mapping: {daftar_dup}")
+                ss.pesan_toast = "Ditemukan duplikat. Tidak ada yang tersimpan."; ss.pesan_toast_icon = ":material/warning:"
                 st.rerun()
             ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
             payload = [{**{SKU_KOLOM_DB[k]:(r[k] or None) for k in SKU_KOLOM_DB},"created_at":ts}
                        for r in rows_now]
-            with st.spinner("Saving to Supabase..."):
+            with st.spinner("Menyimpan ke Supabase..."):
                 result = sb_insert("sku_mapping", payload)
             if isinstance(result,dict) and "_error" in result:
-                st.error(f"Failed to save: {result['_error']}")
+                st.error(f"Gagal menyimpan: {result['_error']}")
             else:
                 batch = sb_select_batch("sku_mapping", ts)
                 if not batch and isinstance(result,list):
@@ -798,7 +798,7 @@ def render_manual_sku():
                 ss.sku_editor_key += 1
                 catat_riwayat("Submit Manual SKU Mapping", f"{len(payload)} rows",
                               distributor=next((r["Distributor"] for r in rows_now if r["Distributor"]), None))
-                ss.pesan_toast = f"Manual SKU Mapping saved — {len(payload)} rows"
+                ss.pesan_toast = f"Manual SKU Mapping tersimpan — {len(payload)} baris"
                 minta_feedback()
                 st.rerun()
 def _distri_dari_noo(df) -> str:
@@ -896,7 +896,7 @@ def render_bulk_sku():
         map_nama   = muat_distri_customer_name()
         map_produk = muat_produk_lookup(SHEET_PRODUCT)
     except Exception as e:
-        st.error(f"Failed to load mapping for Bulk SKU Paste: {e}"); return
+        st.error(f"Gagal memuat mapping untuk Bulk SKU Paste: {e}"); return
     if not map_raw or not map_produk:
         return
     opsi_produk = sorted(map_produk)
@@ -919,9 +919,9 @@ def render_bulk_sku():
             l_produk = [x.strip() for x in t_produk.splitlines() if x.strip()]
             l_kode   = list(l_produk) if sama_bulk else [x.strip() for x in t_kode.splitlines() if x.strip()]
             if not l_produk:
-                st.warning("Product is required.")
+                st.warning("Product wajib diisi.")
             elif len(l_produk) != len(l_kode):
-                st.error(f"Product Code Salah: {len(l_produk)} products dari {len(l_kode)} kode.")
+                st.error(f"Jumlah tidak sama: {len(l_produk)} product dan {len(l_kode)} kode.")
             else:
                 rows = []
                 for p, kd in zip(l_produk, l_kode):
@@ -951,9 +951,9 @@ def render_bulk_sku():
         belum = [n for n, (p, kd) in enumerate(zip(hasil["Product"], hasil["Customer Product Code"]), 1)
                  if _sku_str(p) not in map_produk or not _sku_str(kd)]
         if belum:
-            st.warning("Fix Product / Customer Product Code on row: " + ", ".join(map(str, belum)))
+            st.warning("Perbaiki Product / Customer Product Code di baris: " + ", ".join(map(str, belum)))
         elif (hasil["Match"] == "Suggested").any():
-            st.info("Rows marked Suggested were auto-matched. Please double-check them.")
+            st.info("Baris bertanda Suggested dicocokkan otomatis. Mohon periksa kembali.")
 
         c_add, c_clear, _ = st.columns([1.8, 1.2, 5])
         tambah = c_add.button(":material/add: Add to Staged", type="primary", key="sku_bulk_add",
@@ -968,7 +968,7 @@ def render_bulk_sku():
         if tambah:
             nama_cust = map_nama.get(distri, "")
             if not nama_cust:
-                st.error(f"Customer Name is empty for distributor: {distri}"); return
+                st.error(f"Customer Name kosong untuk distributor: {distri}"); return
             baru, lewat = [], []
             ada = {_sku_kunci(r["Customer Code"], r["Product"]) for r in ss.sku_staged}
             kandidat = []
@@ -976,11 +976,11 @@ def render_bulk_sku():
                 p  = _sku_str(r["Product"])
                 cc = bangun_customer_code(map_raw.get(distri, ""), p)
                 if not cc:
-                    st.error(f"Customer Code (column G) is empty for distributor: {distri}"); return
+                    st.error(f"Customer Code (kolom G) kosong untuk distributor: {distri}"); return
                 kandidat.append((cc, p, _sku_str(r["Customer Product Code"])))
             dup_db, gagal_cek = sb_cari_duplikat_sku("sku_mapping", [(cc, p) for cc, p, _ in kandidat])
             if gagal_cek:
-                st.error("Could not check duplicates for: " + ", ".join(sorted(gagal_cek))); return
+                st.error("Gagal memeriksa duplikat untuk: " + ", ".join(sorted(gagal_cek))); return
             for cc, p, kd in kandidat:
                 k = _sku_kunci(cc, p)
                 if k in ada or k in dup_db:
@@ -997,8 +997,8 @@ def render_bulk_sku():
             ss.sku_editor_key += 1
             ss.sku_bulk_rows = []
             ss.sku_bulk_ver += 1
-            ss.pesan_toast = (f"{len(baru)} rows added to staged"
-                              + (f", {len(lewat)} duplicates skipped: {', '.join(lewat[:5])}" if lewat else ""))
+            ss.pesan_toast = (f"{len(baru)} baris ditambahkan ke daftar siap simpan"
+                              + (f", {len(lewat)} duplikat dilewati: {', '.join(lewat[:5])}" if lewat else ""))
             ss.pesan_toast_icon = ":material/warning:" if lewat else ":material/check_circle:"
             st.rerun()
 # HALAMAN: NOO SUBMISSION
@@ -1127,7 +1127,7 @@ def halaman_pengajuan_noo():
             try:
                 map_deskripsi_upload = muat_deskripsi_produk()
             except Exception as e:
-                st.warning(f"Failed to load Product Description list: {e}")
+                st.warning(f"Gagal memuat daftar Product Description: {e}")
                 map_deskripsi_upload = {}
             ss.setdefault("sku_upload_editor_key", 0)
             tanda_upload = tuple(zip(
@@ -1276,21 +1276,21 @@ def halaman_pengajuan_noo():
             data_sku = data_sku[_mask_pilih].reset_index(drop=True)
             produk_terupdate = [p for p, s in zip(produk_terupdate, _mask_pilih) if s]
             if not ada_pilihan:
-                st.warning("No rows selected. Tick at least one row to submit.")
+                st.warning("Belum ada baris yang dipilih. Centang minimal satu baris untuk di-submit.")
             produk_kosong = any(not _sku_str(p) for p in produk_terupdate)
             if produk_kosong:
                 n_kosong = sum(not _sku_str(p) for p in produk_terupdate)
-                st.warning(f"{n_kosong} selected row(s) have no Product yet. Pick the Product Description or Product, "
-                           f"Submit is locked until every selected row has a Product.")
+                st.warning(f"{n_kosong} baris terpilih belum punya Product. Pilih Product Description atau Product, "
+                           f"Submit terkunci sampai semua baris terpilih punya Product.")
             salah_cc = cc_salah(data_sku)
             if salah_cc:
                 contoh = ", ".join(f"{p}: {cc}→{b}…" for _, p, cc, b in salah_cc[:5])
-                st.error(f"{len(salah_cc)} row(s) have an invalid Customer Code prefix "
-                         f"(G2G- products must use 12, all others must use 17). Examples: {contoh}. "
-                         f"Submit is locked until this is fixed.")
+                st.error(f"{len(salah_cc)} baris punya awalan Customer Code yang salah "
+                         f"(product G2G- harus 12, selain itu harus 17). Contoh: {contoh}. "
+                         f"Submit terkunci sampai diperbaiki.")
                 st.button(":material/build: Fix Customer Code", key="sku_fix", on_click=_aktifkan_fix_cc)
             elif ss.get("sku_fix_on"):
-                st.success("Customer Code has been corrected to match the product brand.")
+                st.success("Customer Code sudah dikoreksi sesuai brand product.")
         else:
             st.markdown('<div class="preview-kosong">No data yet, please upload a file first</div>',
                         unsafe_allow_html=True)
@@ -1298,17 +1298,17 @@ def halaman_pengajuan_noo():
     if st.button(":material/send: Submit SKU Mapping", disabled=not file_siap or bool(salah_cc) or produk_kosong or not ada_pilihan,
                  type="primary", width="stretch", key="submit_sku"):
         if cc_salah(data_sku):          
-            st.error("Submit cancelled: some Customer Codes still have an invalid prefix.")
+            st.error("Submit dibatalkan: masih ada Customer Code dengan awalan yang salah.")
             st.stop()
         rows = data_sku.fillna("").to_dict("records")
-        with st.spinner("Checking duplicates..."):
+        with st.spinner("Memeriksa duplikat..."):
             dup_db, gagal_cek = sb_cari_duplikat_sku(
                 "sku_mapping", [(_sku_str(r["Customer Code"]), _sku_str(r["Product"])) for r in rows])
             dup_kode, gagal_kode = sb_cari_duplikat_kode_sku(
                 "sku_mapping", [(_sku_str(r["Customer Code"]), _sku_str(r["Customer Product Code"])) for r in rows])
         gagal_cek = set(gagal_cek) | set(gagal_kode)
         if gagal_cek:
-            ss.pesan_toast = "Cancelled — could not check duplicates: " + ", ".join(sorted(gagal_cek))
+            ss.pesan_toast = "Dibatalkan — gagal memeriksa duplikat: " + ", ".join(sorted(gagal_cek))
             ss.pesan_toast_icon = ":material/warning:"
             st.rerun()
         seen, seen_kode, baru = set(), set(), []
@@ -1323,22 +1323,22 @@ def halaman_pengajuan_noo():
                 seen_kode.add(kk)
             baru.append(r)
         if not baru:
-            ss.pesan_toast = "All rows already exist in sku_mapping. Nothing saved."
+            ss.pesan_toast = "Semua baris sudah ada di sku_mapping. Tidak ada yang tersimpan."
             ss.pesan_toast_icon = ":material/warning:"
             st.rerun()
         ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
         kolom_ada = [k for k in SKU_KOLOM_DB if k in data_sku.columns]
         payload = [{**{SKU_KOLOM_DB[k]: (_sku_str(r[k]) or None) for k in kolom_ada},
                     "created_at": ts} for r in baru]
-        with st.spinner("Saving to Supabase..."):
+        with st.spinner("Menyimpan ke Supabase..."):
             result = sb_insert("sku_mapping", payload)
         if isinstance(result, dict) and "_error" in result:
-            st.error(f"Failed to save: {result['_error']}")
+            st.error(f"Gagal menyimpan: {result['_error']}")
         else:
             catat_riwayat("Submit SKU Mapping", f"{len(payload)} rows (skipped: {len(rows)-len(baru)})",
                           distributor=next((_sku_str(r["Customer Name"]) for r in baru if _sku_str(r["Customer Name"])), None))
-            ss.pesan_toast = (f"SKU Mapping saved — {len(payload)} rows"
-                              + (f", {len(rows)-len(baru)} duplicates skipped" if len(baru) < len(rows) else ""))
+            ss.pesan_toast = (f"SKU Mapping tersimpan — {len(payload)} baris"
+                              + (f", {len(rows)-len(baru)} duplikat dilewati" if len(baru) < len(rows) else ""))
             ss.pesan_toast_icon = ":material/warning:" if len(baru) < len(rows) else ":material/check_circle:"
             minta_feedback()
             st.rerun()
@@ -1364,9 +1364,9 @@ def halaman_pengajuan_noo():
                 baris_kode = [k.strip().upper() for k in bulk_kode.splitlines() if k.strip()]   # kode toko selalu huruf besar
                 baris_nama = [k.strip() for k in bulk_nama.splitlines() if k.strip()]
                 if not baris_kode:
-                    st.warning("Customer Store Code is required.")
+                    st.warning("Customer Store Code wajib diisi.")
                 elif baris_nama and len(baris_nama) != len(baris_kode):
-                    st.error(f"Mismatch: {len(baris_nama)} names vs {len(baris_kode)} codes.")
+                    st.error(f"Jumlah tidak sama: {len(baris_nama)} nama dan {len(baris_kode)} kode.")
                 else:
                     ss.bulk_data = [{"Customer Store Code":baris_kode[n],
                                      "Store Name":baris_nama[n] if baris_nama else ""}
@@ -1437,7 +1437,7 @@ def halaman_pengajuan_noo():
                 tabel_manual.__exit__(None, None, None)
 
                 if tidak_ketemu:
-                    st.warning("Distributor code not found for: " + ", ".join(tidak_ketemu))
+                    st.warning("Kode distributor tidak ditemukan untuk: " + ", ".join(tidak_ketemu))
 
                 df_bulk = pd.DataFrame(ss.bulk_data)
                 for k in KOLOM_NOO_OUTPUT:
@@ -1450,28 +1450,28 @@ def halaman_pengajuan_noo():
                     kode_list  = df_bulk["Customer Store Code"].astype(str).str.strip().tolist()
                     tanda_batch = ("bulk",) + tuple(sorted(kode_list))
                     if ss.get("noo_batch_terkirim") == tanda_batch:
-                        set_keterangan_noo("warning","Data already submitted.")
+                        set_keterangan_noo("warning","Data sudah pernah di-submit.")
                     else:
-                        with st.spinner("Checking duplicates..."):
+                        with st.spinner("Memeriksa duplikat..."):
                             dup_in, g_in   = sb_cari_duplikat_kode(TABLE_SUBMIT_NOO, kode_list,"Customer Store Code")
                             dup_hi, g_hi   = bq_cari_duplikat_kode(kode_list)
                             duplikat = dup_in | dup_hi
                             gagal    = g_in  | g_hi
                         if gagal:
-                            set_keterangan_noo("error","Submission cancelled — failed to check: " + ", ".join(sorted(gagal)))
+                            set_keterangan_noo("error","Submit dibatalkan — gagal memeriksa: " + ", ".join(sorted(gagal)))
                         else:
                             mask_dup   = df_bulk["Customer Store Code"].astype(str).str.strip().isin(duplikat)
                             data_bersih   = df_bulk[~mask_dup]
                             data_dilewati = df_bulk[mask_dup]
                             if data_bersih.empty:
-                                set_keterangan_noo("error","All codes already exist: " + ", ".join(sorted(duplikat)))
+                                set_keterangan_noo("error","Semua kode sudah ada: " + ", ".join(sorted(duplikat)))
                             else:
-                                with st.spinner("Sending..."):
+                                with st.spinner("Mengirim..."):
                                     wkt = datetime.datetime.now(ZONA_WAKTU).isoformat(timespec="seconds")
                                     result = sb_insert(TABLE_SUBMIT_NOO,
                                                        [noo_row_ke_supabase(b,wkt) for _,b in data_bersih.iterrows()])
                                 if isinstance(result,dict) and "_error" in result:
-                                    set_keterangan_noo("error",f"Failed: {result['_error']}")
+                                    set_keterangan_noo("error",f"Gagal: {result['_error']}")
                                 else:
                                     ss.noo_batch_terkirim = tanda_batch
                                     ambil_raw_noo.clear()
@@ -1482,11 +1482,11 @@ def halaman_pengajuan_noo():
                                                   f"{len(data_bersih)} rows (skipped: {len(data_dilewati)})",
                                                   distributor=_distri_dari_noo(data_bersih))
                                     if data_dilewati.empty:
-                                        set_keterangan_noo("success",f"Submitted — {len(data_bersih)} rows")
+                                        set_keterangan_noo("success",f"Berhasil di-submit — {len(data_bersih)} baris")
                                     else:
                                         kode_skip = ", ".join(sorted(data_dilewati["Customer Store Code"].astype(str)))
                                         set_keterangan_noo("warning",
-                                                           f"Sent {len(data_bersih)} rows. Skipped: {kode_skip}")
+                                                           f"Terkirim {len(data_bersih)} baris. Dilewati: {kode_skip}")
                                     minta_feedback()
                                     st.rerun()
             tampilkan_keterangan_noo(); _tampilkan_err_sheet()
@@ -1603,38 +1603,38 @@ def halaman_pengajuan_noo():
         kode_list   = data_noo["Customer Store Code"].astype(str).str.strip().tolist()
         tanda_batch = tuple(sorted(kode_list))
         if ss.get("noo_batch_terkirim") == tanda_batch:
-            set_keterangan_noo("warning","Already submitted. Modify data or upload new file.")
+            set_keterangan_noo("warning","Sudah pernah di-submit. Ubah datanya atau upload file baru.")
         else:
-            with st.spinner("Checking duplicates..."):
+            with st.spinner("Memeriksa duplikat..."):
                 dup_in, g_in = sb_cari_duplikat_kode(TABLE_SUBMIT_NOO, kode_list,"Customer Store Code")
                 dup_hi, g_hi = bq_cari_duplikat_kode(kode_list)
                 duplikat = dup_in | dup_hi
                 gagal    = g_in  | g_hi
             if gagal:
-                set_keterangan_noo("error","Cancelled — failed to verify: " + ", ".join(sorted(gagal)))
+                set_keterangan_noo("error","Dibatalkan — gagal memverifikasi: " + ", ".join(sorted(gagal)))
             else:
                 mask_dup      = data_noo["Customer Store Code"].astype(str).str.strip().isin(duplikat)
                 data_bersih   = data_noo[~mask_dup]
                 data_dilewati = data_noo[mask_dup]
                 if data_bersih.empty:
-                    set_keterangan_noo("error","All codes already exist: " + ", ".join(sorted(duplikat)))
+                    set_keterangan_noo("error","Semua kode sudah ada: " + ", ".join(sorted(duplikat)))
                 else:
-                    with st.spinner("Sending..."):
+                    with st.spinner("Mengirim..."):
                         wkt    = datetime.datetime.now(ZONA_WAKTU).isoformat(timespec="seconds")
                         result = sb_insert(TABLE_SUBMIT_NOO,
                                            [noo_row_ke_supabase(b,wkt) for _,b in data_bersih.iterrows()])
                     if isinstance(result,dict) and "_error" in result:
-                        set_keterangan_noo("error",f"Failed: {result['_error']}")
+                        set_keterangan_noo("error",f"Gagal: {result['_error']}")
                     else:
                         ss.noo_batch_terkirim = tanda_batch
                         ambil_raw_noo.clear()
                         catat_riwayat("Submit NOO", f"{len(data_bersih)} rows (skipped: {len(data_dilewati)})",
                                       distributor=_distri_dari_noo(data_bersih))
                         if data_dilewati.empty:
-                            set_keterangan_noo("success",f"NOO submitted — {len(data_bersih)} rows")
+                            set_keterangan_noo("success",f"NOO berhasil di-submit — {len(data_bersih)} baris")
                         else:
                             kode_skip = ", ".join(sorted(data_dilewati["Customer Store Code"].astype(str)))
-                            set_keterangan_noo("warning",f"Sent {len(data_bersih)} rows. Skipped: {kode_skip}")
+                            set_keterangan_noo("warning",f"Terkirim {len(data_bersih)} baris. Dilewati: {kode_skip}")
                         minta_feedback()
                         st.rerun()
     tampilkan_keterangan_noo(); _tampilkan_err_sheet()
@@ -1761,7 +1761,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
 
     kunci_distri = distributor_terkunci(ss.get("user"))
     if not boleh_spv_confirmation(ss.get("user")):
-        st.error("Access denied. SPV Confirmation is only for SPV accounts."); return
+        st.error("Akses ditolak. SPV Confirmation hanya untuk akun SPV."); return
     if (ss.get("user") or {}).get("tagging") == "SPV":
         st.caption(f"Logged in as SPV code {str(ss.user.get('username', '')).upper()}"
                    f" · distributor: {kunci_distri or '-'}")
@@ -1775,7 +1775,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
             distributor = kunci_distri
         else:
             st.selectbox("Distributor *", [], key="distributor_spv_terkunci", disabled=True)
-            st.warning("Your account code is not linked to any active distributor.")
+            st.warning("Kode akunmu belum terhubung ke distributor aktif.")
             distributor = "__no_distributor__"      # tidak cocok dengan distributor mana pun -> tidak ada baris
         region_noo  = region_dari_master(distributor) or region_distributor(distributor)   # master BigQuery dulu, sheet sbg cadangan
     with c_region:
@@ -1788,7 +1788,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
             # MIFTAH EDIT (BARU): Refresh juga menghapus cache master BigQuery supaya data master terbaru terbaca.
             ambil_master_toko.clear(); _master_ternormalisasi.clear(); _indeks_kode_master.clear()
             ss.sim_tanda = None; ss.sim_hasil = {}
-            ss.pesan_toast = "Data refreshed"
+            ss.pesan_toast = "Data diperbarui"
             st.rerun()
 
     semua = bangun_baris_spv(distributor)
@@ -1824,14 +1824,14 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
     
     n_sudah = len(semua) - len(baris_tampil)
     if n_sudah and baris_tampil and distributor:
-        st.success(f"{n_sudah} outlet(s) already confirmed, {len(baris_tampil)} remaining.")
+        st.success(f"{n_sudah} outlet sudah dikonfirmasi, {len(baris_tampil)} tersisa.")
 
     _ingat_scroll_tabel()
     with st.container(key="kartu_spv"):
         st.markdown(komponen.html_catatan_spv(), unsafe_allow_html=True)
         if not baris_tampil:
-            st.info(f"No NOO outlet data for {distributor}." if distributor
-                    else "No NOO outlet data to display.")
+            st.info(f"Tidak ada data outlet NOO untuk {distributor}." if distributor
+                    else "Tidak ada data outlet NOO untuk ditampilkan.")
         else:
           # Tahap 1: pilih NOO / Existing untuk semua baris (ringan, dropdown Store ID belum dimuat).
           # Tahap 2: tombol ini memuat dropdown Store ID untuk baris Existing sekaligus (satu kali muat, bukan tiap pilihan).
@@ -1951,16 +1951,16 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
 
     n_bermasalah = sum(any(_masalah_baris_spv(b).values()) for b in baris_tampil)
     if ss.spv_tampil_error and n_bermasalah:
-        st.error(f"{n_bermasalah} outlet(s) incomplete, please fill all required fields.")
+        st.error(f"{n_bermasalah} outlet belum lengkap, mohon isi semua kolom wajib.")
     st.markdown('<hr class="pemisah-tipis">', unsafe_allow_html=True)
     c_kembali,_,c_draft,c_submit = st.columns([1.2,5.2,1.5,1.9], gap="xxsmall")
     if c_kembali.button("← Kembali", key="spv_kembali"):
         tuju_halaman(kembali_ke); st.rerun()
     if c_draft.button(":material/save: Save as Draft", key="spv_draft", disabled=not semua, width="stretch"):
-        with st.spinner("Saving draft..."):
+        with st.spinner("Menyimpan draft..."):
             time.sleep(0.7)
         catat_riwayat("SPV - Save as Draft", f"{len(semua)} rows", distributor=distributor)
-        ss.pesan_toast = "SPV Confirmation draft saved"
+        ss.pesan_toast = "Draft SPV Confirmation tersimpan"
         st.rerun()
     if c_submit.button(":material/send: Submit Confirmation", type="primary", key="spv_submit", disabled=not baris_tampil, width="stretch"):
         # Submit SEBAGIAN: hanya baris yang sudah lengkap (NOO, atau Existing + Store ID) yang dikirim dan hilang dari
@@ -1969,7 +1969,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
         if not baris_siap:
             ss.spv_tampil_error = True; st.rerun()
         n_tertinggal = len(baris_tampil) - len(baris_siap)
-        with st.spinner("Sending confirmation..."):
+        with st.spinner("Mengirim konfirmasi..."):
             berhasil, gagal = simpan_konfirmasi_spv(baris_siap)
             if berhasil:
                 ambil_raw_noo.clear()          # paksa reload supaya Store Validation lihat data terbaru
@@ -1982,11 +1982,11 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
                       + (f", failed: {len(gagal)}" if gagal else ""),
                       distributor=distributor)
         if gagal:
-            ss.pesan_toast      = f"Submitted {berhasil} rows. Failed: {', '.join(gagal)}"
+            ss.pesan_toast      = f"Terkirim {berhasil} baris. Gagal: {', '.join(gagal)}"
             ss.pesan_toast_icon = ":material/warning:"
         else:
-            ss.pesan_toast = (f"SPV Confirmation submitted — {berhasil} rows"
-                              + (f" | {n_tertinggal} row(s) not filled yet, still in the list" if n_tertinggal else ""))
+            ss.pesan_toast = (f"SPV Confirmation berhasil di-submit — {berhasil} baris"
+                              + (f" | {n_tertinggal} baris belum lengkap, tetap ada di daftar" if n_tertinggal else ""))
         if berhasil:
             minta_feedback()
         st.rerun()
@@ -2039,9 +2039,9 @@ def _history_sku():
     try:
         df = ambil_history_sku()
     except Exception as e:
-        st.error(f"Failed to load SKU Mapping history: {e}"); return
+        st.error(f"Gagal memuat riwayat SKU Mapping: {e}"); return
     if df.empty:
-        st.info("No SKU Mapping data yet."); return
+        st.info("Belum ada data SKU Mapping."); return
 
     # akun distributor hanya melihat SKU Mapping milik COMPANY CODE-nya (username = kode, mis. DST217).
     # SKU Mapping berbasis Company Code: customer_code = "17"/"12" + company code, jadi dicocokkan lewat kode, bukan nama distributor.
@@ -2112,7 +2112,7 @@ def _history_sku():
         st.dataframe(ringkas, hide_index=True, width="stretch")
     st.markdown(f'<div class="teks-showing">Showing {len(tampil):,} of {len(out):,} records</div>', unsafe_allow_html=True)
     if tampil.empty:
-        st.info("No records match the filters."); return
+        st.info("Tidak ada data yang cocok dengan filter."); return
     warna_tag = {"Done": "background-color:#dcfce7;color:#166534;font-weight:600",
                  "Not Yet": "background-color:#fee2e2;color:#b91c1c;font-weight:600"}
     tabel_sku = tampil.drop(columns=["Month"])
@@ -2151,9 +2151,9 @@ def _history_noo():
     try:
         df = ambil_history_noo()
     except Exception as e:
-        st.error(f"Failed to load history: {e}"); return
+        st.error(f"Gagal memuat riwayat: {e}"); return
     if df.empty:
-        st.info("No submitted data yet."); return
+        st.info("Belum ada data yang di-submit."); return
 
     norm = lambda x: re.sub(r"[^a-z0-9]", "", str(x).lower())
     peta = {norm(c): c for c in df.columns}
@@ -2240,7 +2240,7 @@ def _history_noo():
     st.markdown(f'<div class="teks-showing">Showing {len(tampil):,} of {len(out):,} records</div>',
                 unsafe_allow_html=True)
     if tampil.empty:
-        st.info("No records match the filters."); return
+        st.info("Tidak ada data yang cocok dengan filter."); return
     # label status ramah-pengguna + conditional formatting
     label_status = _shared.LABEL_HISTORY      # pemetaan status -> label ada di shared.py (LABEL_HISTORY)
     warna_status = _shared.WARNA_HISTORY
