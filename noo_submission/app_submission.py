@@ -42,6 +42,7 @@ from shared import (
     SHEET_PRODUCT,
 )
 from zoneinfo import ZoneInfo
+from urllib.parse import quote
 import requests
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -399,7 +400,72 @@ def _hitung_region_dari_master(m, kunci: str, min_porsi: float) -> tuple:
         return ()
     return tuple(sorted(r for r, n in hitung.items() if n / hitung.sum() >= min_porsi))
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _wilayah_per_region_grup() -> dict:
+    """{Region kolom J (mis. 'Region 2'): {wilayah kolom F (mis. 'Jabodetabek', 'West Java')}} dari sheet Distributor Mapping.
+    Ditaruh di file ini (bukan shared.py) supaya tidak bergantung pada modul shared yang belum ter-reload."""
+    nama_sheet = _shared.SHEET_DISTRI.split("!")[0]
+    url = (f"https://docs.google.com/spreadsheets/d/{_shared._id_spreadsheet(_shared.HISTORY_GENERATOR)}/gviz/tq"
+           f"?tqx=out:csv&sheet={quote(nama_sheet)}&headers=1")
+    df = pd.read_csv(url, dtype=str).fillna("")
+    hasil = {}
+    if df.shape[1] < 10:
+        return hasil
+    for _, r in df.iterrows():
+        reg, wil, nama = r.iloc[9].strip(), r.iloc[5].strip(), r.iloc[1].strip()
+        if not reg or not wil or not nama or nama in ("Distributor Name", df.columns[1]):
+            continue
+        hasil.setdefault(reg, set()).add(wil)
+    return hasil
+
+def _region_dalam_grup(distributor, regions) -> tuple:
+    """Daftar wilayah distributor (dari master BigQuery) dibuang yang di luar REGION (kolom J) distributor ini, mis. distributor
+    Region 2 yang di master juga tercatat di 'Southern Sumatera' (Region 1). Dipakai untuk tampilan "Region:" dan pencarian.
+    Kalau Region tidak bisa ditentukan / semua wilayah terbuang, daftar aslinya dikembalikan."""
+    regions = tuple(regions or ())
+    if not regions:
+        return regions
+    try:
+        grup = _shared.region_grup(distributor)
+        wilayah = _wilayah_per_region_grup().get(grup) if grup else None
+    except Exception:
+        return regions
+    if not wilayah:
+        return regions
+    dasar = lambda t: re.sub(r"\s*\d+$", "", t).strip()
+    w_n = {normalisasi_wilayah(w) for w in wilayah}
+    w_d = {dasar(w) for w in w_n}
+    tetap = tuple(r for r in regions if normalisasi_wilayah(r) in w_n or dasar(normalisasi_wilayah(r)) in w_d)
+    return tetap or regions
+
+def _batasi_grup_region(master, distributor):
+    """Batasi master ke toko di wilayah (kolom F) yang termasuk REGION (kolom J, mis. Region 2) distributor ini, supaya
+    Similarity tidak mengambil toko dari Region lain (mis. distributor Region 2 tapi cocok ke Southern Sumatera = Region 1).
+    Cocok persis / sama setelah angka di belakang dibuang (tanpa fuzzy, karena 'Sumatera' mirip 'Sulawesi'). None = tidak bisa
+    ditentukan (Region distributor tidak ada di sheet / tidak ada wilayah master yang cocok) -> pakai aturan lama."""
+    if master is None:
+        return None
+    try:
+        grup = _shared.region_grup(distributor)
+        wilayah = _wilayah_per_region_grup().get(grup) if grup else None
+    except Exception as e:
+        st.session_state["_grup_region_err"] = f"{type(e).__name__}: {str(e)[:150]}"    # ditampilkan di halaman, bukan diam-diam
+        return None
+    if not wilayah:
+        return None
+    dasar = lambda t: re.sub(r"\s*\d+$", "", t).strip()
+    w_n = {normalisasi_wilayah(w) for w in wilayah}
+    w_n.discard("")
+    w_dasar = {dasar(w) for w in w_n}
+    cocok = {mr for mr in master["_region"].unique() if mr and (mr in w_n or dasar(mr) in w_dasar)}
+    if not cocok:
+        return None
+    return master[master["_region"].isin(cocok)]
+
 def _batasi_region(master, region_noo, distributor=""):
+    dibatasi = _batasi_grup_region(master, distributor)
+    if dibatasi is not None:
+        return dibatasi
     region_n = {r for r in (normalisasi_wilayah(x) for x in region_noo) if r}
     kunci_d  = re.sub(r"[^A-Z0-9]", "", str(distributor or "").upper())
     if master is None or not region_n:
@@ -458,6 +524,10 @@ def terapkan_similarity(baris_spv, region_noo=()):
             k_noo, k_mst = normalisasi_wilayah(b["kota_efektif"]), normalisasi_wilayah(hit[5])
             if k_noo and k_mst:
                 hit = tuple(hit[:5]) + (f"{hit[5]} ({fuzz.ratio(k_noo, k_mst):.0f}%)",)
+        if hit and "%)" not in str(hit[1]):                        # jalur cocok-kode: nama master belum punya % -> tambahkan
+            n_noo, n_mst = normalisasi_nama(b["nama"]), normalisasi_nama(hit[1])
+            if n_noo and n_mst:
+                hit = (hit[0], f"{hit[1]} ({fuzz.token_set_ratio(n_noo, n_mst):.0f}%)") + tuple(hit[2:])
         if not hit and master_b is not None:                       # 2) fallback fuzzy (hanya di region distributor baris ini)
             hit = cari_kemiripan(b["nama"], b["alamat"], b["kota_efektif"], master_b, rg)
         if hit:
@@ -468,9 +538,11 @@ def terapkan_similarity(baris_spv, region_noo=()):
             b["similarity_kode"] = b["similarity_nama"] = b["similarity_alamat"] = b["similarity_region"] = ""
             b["similarity_distri"] = b["similarity_kota"] = ""
 
+VERSI_SIMILARITY = 4     # naikkan setiap logika Similarity berubah, supaya hasil lama di sesi tidak dipakai lagi tanpa harus klik Refresh
+
 def isi_similarity_spv(baris, region_noo):
     ss    = st.session_state
-    tanda = (tuple((b["id"],b["store_code"],b["nama"],b["alamat"],b["kota"],tuple(b.get("region_noo") or ())) for b in baris), tuple(region_noo))
+    tanda = (VERSI_SIMILARITY, tuple((b["id"],b["store_code"],b["nama"],b["alamat"],b["kota"],tuple(b.get("region_noo") or ())) for b in baris), tuple(region_noo))
     if ss.get("sim_tanda") != tanda:
         terapkan_similarity(baris, region_noo)
         ss.sim_tanda = tanda
@@ -608,6 +680,18 @@ def _sku_tambah_baris(map_raw: dict, map_produk: dict):
     dup_db, _ = sb_cari_duplikat_sku("sku_mapping", [(cc, produk)])
     if kunci_baru in dup_db:
         _sku_peringatan(f"Duplikat: {cc} / {produk} sudah ada di sku_mapping.")
+        return
+    # Customer Code + Customer Product Code juga tidak boleh kembar (di baris yang disiapkan maupun di sku_mapping)
+    kk_baru = (cc.upper(), kode_sku.upper())
+    if any((_sku_str(r["Customer Code"]).upper(), _sku_str(r["Customer Product Code"]).upper()) == kk_baru for r in ss.sku_staged):
+        _sku_peringatan(f"Duplikat: Customer Code {cc} + Customer Product Code {kode_sku} sudah ada di baris yang disiapkan.")
+        return
+    dup_kode_db, gagal_kode = sb_cari_duplikat_kode_sku("sku_mapping", [(cc, kode_sku)])
+    if gagal_kode:
+        _sku_peringatan(f"Gagal memeriksa duplikat Customer Product Code untuk: {', '.join(sorted(gagal_kode))}")
+        return
+    if kk_baru in dup_kode_db:
+        _sku_peringatan(f"Duplikat: Customer Code {cc} + Customer Product Code {kode_sku} sudah ada di sku_mapping.")
         return
     nama_cust = muat_distri_customer_name().get(distri,"")
     if not nama_cust:
@@ -763,6 +847,13 @@ def render_manual_sku():
         for (cc_k,pr_k), nomor in posisi.items():
             if len(nomor) > 1:
                 masalah.append(f"Duplikat {cc_k}/{pr_k} di baris {', '.join(map(str,nomor))}")
+        posisi_kode = {}
+        for n, r in enumerate(rows_now,1):
+            if r["Customer Code"] and r["Customer Product Code"]:
+                posisi_kode.setdefault((_sku_str(r["Customer Code"]).upper(), _sku_str(r["Customer Product Code"]).upper()),[]).append(n)
+        for (cc_k,kd_k), nomor in posisi_kode.items():
+            if len(nomor) > 1:
+                masalah.append(f"Duplikat Customer Code {cc_k} + Customer Product Code {kd_k} di baris {', '.join(map(str,nomor))}")
         if masalah:
             st.warning("Perbaiki dulu sebelum menyimpan: " + " | ".join(masalah))
 
@@ -771,13 +862,18 @@ def render_manual_sku():
             with st.spinner("Memeriksa duplikat..."):
                 dup_db, gagal_cek = sb_cari_duplikat_sku(
                     "sku_mapping", [(r["Customer Code"],r["Product"]) for r in rows_now])
+                dup_kode_db, gagal_kode = sb_cari_duplikat_kode_sku(
+                    "sku_mapping", [(r["Customer Code"],r["Customer Product Code"]) for r in rows_now])
+            gagal_cek = set(gagal_cek) | set(gagal_kode)
             if gagal_cek:
                 ss.sku_msg = ("error","Simpan dibatalkan — gagal memeriksa duplikat untuk: "
                                       + ", ".join(sorted(gagal_cek)))
                 st.rerun()
-            baris_dup = [r for r in rows_now if _sku_kunci(r["Customer Code"],r["Product"]) in dup_db]
+            baris_dup = [r for r in rows_now
+                         if _sku_kunci(r["Customer Code"],r["Product"]) in dup_db
+                         or (_sku_str(r["Customer Code"]).upper(), _sku_str(r["Customer Product Code"]).upper()) in dup_kode_db]
             if baris_dup:
-                daftar_dup = ", ".join(f"{r['Customer Code']}/{r['Product']}" for r in baris_dup)
+                daftar_dup = ", ".join(f"{r['Customer Code']}/{r['Product']} (kode {r['Customer Product Code']})" for r in baris_dup)
                 ss.sku_msg = ("error",f"Simpan dibatalkan — sudah ada di sku_mapping: {daftar_dup}")
                 ss.pesan_toast = "Ditemukan duplikat. Tidak ada yang tersimpan."; ss.pesan_toast_icon = ":material/warning:"
                 st.rerun()
@@ -979,13 +1075,20 @@ def render_bulk_sku():
                     st.error(f"Customer Code (kolom G) kosong untuk distributor: {distri}"); return
                 kandidat.append((cc, p, _sku_str(r["Customer Product Code"])))
             dup_db, gagal_cek = sb_cari_duplikat_sku("sku_mapping", [(cc, p) for cc, p, _ in kandidat])
+            dup_kode_db, gagal_kode = sb_cari_duplikat_kode_sku("sku_mapping", [(cc, kd) for cc, _, kd in kandidat])
+            gagal_cek = set(gagal_cek) | set(gagal_kode)
             if gagal_cek:
                 st.error("Gagal memeriksa duplikat untuk: " + ", ".join(sorted(gagal_cek))); return
+            ada_kode = {(_sku_str(r["Customer Code"]).upper(), _sku_str(r["Customer Product Code"]).upper()) for r in ss.sku_staged}
             for cc, p, kd in kandidat:
                 k = _sku_kunci(cc, p)
-                if k in ada or k in dup_db:
+                kk = (cc.upper(), kd.upper())
+                # duplikat = Customer Code+Product ATAU Customer Code+Customer Product Code (di daftar siap simpan / sku_mapping / baris lain di batch ini)
+                if k in ada or k in dup_db or (kk[1] and (kk in ada_kode or kk in dup_kode_db)):
                     lewat.append(f"{cc}/{p}"); continue
                 ada.add(k)
+                if kk[1]:
+                    ada_kode.add(kk)
                 baru.append({
                     "Pilih": False, "Distributor": distri, "Customer Code": cc,
                     "Customer Name": nama_cust, "Product": p,
@@ -1790,7 +1893,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
             st.selectbox("Distributor *", [], key="distributor_spv_terkunci", disabled=True)
             st.warning("Kode akunmu belum terhubung ke distributor aktif.")
             distributor = "__no_distributor__"      # tidak cocok dengan distributor mana pun -> tidak ada baris
-        region_noo  = region_dari_master(distributor) or region_distributor(distributor)   # master BigQuery dulu, sheet sbg cadangan
+        region_noo  = _region_dalam_grup(distributor, region_dari_master(distributor) or region_distributor(distributor))   # master BigQuery dulu, sheet sbg cadangan; hanya wilayah di Region distributor
     if c_filter_region is not None:
         with c_filter_region:
             st.selectbox("Region", ["All regions"] + _shared.daftar_region(), key="region_filter_spv")
@@ -1824,7 +1927,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
     for b in semua:                      # region tiap baris dari distributor-nya sendiri (bukan hanya dropdown)
         d = b["distributor"]
         if d not in _cache_rg:
-            _cache_rg[d] = region_dari_master(d) or region_distributor(d)
+            _cache_rg[d] = _region_dalam_grup(d, region_dari_master(d) or region_distributor(d))
         b["region_noo"] = _cache_rg[d]
     for n, b in enumerate(semua, 1):
         b["no"] = n                      # nomor urut ulang; "id" tetap (key widget stabil)
@@ -1844,9 +1947,21 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
     for b in baris_tampil:
         if b["id"] not in _id_halaman:
             _sinkron_baris_luar_halaman(b)
+    ss.pop("_grup_region_err", None)
     isi_similarity_spv(baris_halaman, region_noo)
+    if ss.get("_grup_region_err"):      # pembatasan Similarity ke Region distributor gagal -> beri tahu, jangan diam-diam
+        st.warning("Similarity belum dibatasi ke Region distributor (gagal membaca sheet Distributor Mapping): "
+                   + ss["_grup_region_err"] + ". Hasil memakai aturan lama.")
+    if distributor and kunci_distri is None:        # keterangan pembatasan Similarity (supaya kelihatan aktif / tidak)
+        try:
+            _grup = _shared.region_grup(distributor)
+            _wil = _wilayah_per_region_grup().get(_grup) if _grup else None
+        except Exception:
+            _grup, _wil = "", None
+        st.caption(f"Similarity dicari hanya di {_grup}: {', '.join(sorted(_wil))}" if _wil else
+                   "Region (kolom J) distributor ini tidak ditemukan di sheet Distributor Mapping, jadi Similarity tidak dibatasi per Region.")
     tempat_ringkasan = st.empty()
-    
+
     n_sudah = len(semua) - len(baris_tampil)
     if n_sudah and baris_tampil and distributor:
         st.success(f"{n_sudah} outlet sudah dikonfirmasi, {len(baris_tampil)} tersisa.")

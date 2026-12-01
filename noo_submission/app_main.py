@@ -684,6 +684,7 @@ def tab_noo():
     tgl_awal = hari_ini if pd.isna(tgl_min) else tgl_min.date()
 
     # Filter mana saja yang tampil diatur lewat "More Filters"; filter yang disembunyikan kembali ke nilai awalnya (tidak dipakai)
+    muat_pref_filter()          # pilihan More Filters terakhir akun ini (sekali per login)
     vis = ss.setdefault("noo_filter_vis", {k: (k in NOO_FILTER_AWAL) for k, _ in NOO_FILTER_DAFTAR})
     for _k, _key, _nilai in (("region", "f_region", "All regions"), ("distri", "f_distri", "All distributors"),
                              ("brand", "f_brand", "All brands"), ("status", "f_status", "All statuses"),
@@ -882,7 +883,12 @@ def tab_noo():
     n_pilih_unduh = len(dipilih_unduh)
     with tempat_unduh.container():
         st.download_button(f":material/download: Download NOO{f' ({n_pilih_unduh})' if n_pilih_unduh else ''}",
-                           _excel_cache(data_unduh), "hasil_noo.xlsx",
+                           _excel_cache(data_unduh), nama_file_unduh("hasil_noo", [
+                               None if brand == "All brands" else brand,
+                               None if status == "All statuses" else status,
+                               None if region_nilai == "All regions" else region_nilai,
+                               None if distributor == "All distributors" else distributor,
+                               "by_select" if n_pilih_unduh else None]),
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            disabled=data_unduh.empty, width="stretch", key="unduh_noo_validasi")
 
@@ -1371,6 +1377,53 @@ SKU_FILTER_AWAL = {"region", "nama", "brand", "tagging", "dari", "sampai"}      
 SKU_FILTER_KUNCI = {"region": "sku_f_region", "nama": "sku_f_nama", "brand": "sku_f_brand", "tagging": "sku_f_tagging",
                     "dari": "sku_f_dari", "sampai": "sku_f_sampai", "cc": "sku_f_cc", "prod": "sku_f_prod"}
 
+def _vis_default(daftar, awal):
+    return {k: (k in awal) for k, _ in daftar}
+
+def muat_pref_filter():
+    """Ambil pilihan "More Filters" milik akun ini dari Supabase (kolom users.filter_prefs), SEKALI per sesi login.
+    Kalau kolom / data tidak ada atau gagal dibaca, diam saja dan memakai filter default (tidak mengganggu halaman)."""
+    ss = st.session_state
+    if ss.get("_pref_filter_dimuat"):
+        return
+    ss["_pref_filter_dimuat"] = True
+    u = ss.get("user") or {}
+    uname, email = str(u.get("username") or ""), str(u.get("email") or "")
+    if not uname:
+        return
+    try:
+        r = requests.get(f"{SUPABASE_URL}/rest/v1/{TABLE_USER}", headers={**_SB_HEADERS, "Prefer": ""},
+                         params={"select": "filter_prefs", "username": f"eq.{uname}", "email": f"eq.{email}", "limit": 1}, timeout=4)
+        data = r.json() if r.ok else []
+        prefs = (data[0].get("filter_prefs") if data else None) or {}
+    except Exception:
+        return
+    for state_key, daftar, awal in (("noo_filter_vis", NOO_FILTER_DAFTAR, NOO_FILTER_AWAL),
+                                    ("sku_filter_vis", SKU_FILTER_DAFTAR, SKU_FILTER_AWAL)):
+        tersimpan = prefs.get(state_key)
+        if isinstance(tersimpan, dict):
+            vis = _vis_default(daftar, awal)
+            vis.update({k: bool(v) for k, v in tersimpan.items() if k in vis})
+            ss[state_key] = vis
+
+def simpan_pref_filter():
+    """Simpan pilihan "More Filters" ke Supabase di latar belakang (thread), jadi tombol Apply tidak menunggu jaringan."""
+    import threading
+    ss = st.session_state
+    u = ss.get("user") or {}
+    uname, email = str(u.get("username") or ""), str(u.get("email") or "")
+    if not uname:
+        return
+    payload = {"filter_prefs": {"noo_filter_vis": dict(ss.get("noo_filter_vis") or {}),
+                                "sku_filter_vis": dict(ss.get("sku_filter_vis") or {})}}
+    def _kirim():
+        try:
+            requests.patch(f"{SUPABASE_URL}/rest/v1/{TABLE_USER}", headers=_SB_HEADERS,
+                           params={"username": f"eq.{uname}", "email": f"eq.{email}"}, json=payload, timeout=8)
+        except Exception:
+            pass
+    threading.Thread(target=_kirim, daemon=True).start()
+
 @st.fragment
 def link_more_filters(state_key: str, daftar: list, awal: set, prefix: str, key: str):
     """Link "More Filters" / "Hide Filters". Dibuat sebagai fragment: klik "More Filters" hanya me-render ulang link ini
@@ -1381,6 +1434,7 @@ def link_more_filters(state_key: str, daftar: list, awal: set, prefix: str, key:
         if st.button("▴ Hide Filters", key=key, type="tertiary"):
             for k, _ in daftar:
                 vis[k] = k in awal                         # kembali ke set filter default
+            simpan_pref_filter()
             st.rerun()
     elif st.button("▾ More Filters", key=key, type="tertiary"):
         dialog_filter_config(state_key, daftar, prefix)
@@ -1397,6 +1451,7 @@ def dialog_filter_config(state_key: str, daftar: list, prefix: str):
             for k, _ in daftar:
                 vis[k] = nilai
                 ss.pop(f"{prefix}_t_{k}", None)
+            simpan_pref_filter()
             st.rerun()
     for k, label in daftar:
         ss.setdefault(f"{prefix}_t_{k}", bool(vis.get(k)))
@@ -1404,6 +1459,7 @@ def dialog_filter_config(state_key: str, daftar: list, prefix: str):
     if st.button("Apply", type="primary", width="stretch", key=f"{prefix}_apply"):
         for k, _ in daftar:
             vis[k] = bool(ss.get(f"{prefix}_t_{k}"))
+        simpan_pref_filter()
         st.rerun()
 
 def _tab_sku():
@@ -1455,6 +1511,7 @@ def _tab_sku():
     hari_ini = datetime.datetime.now(ZONA_WAKTU).date()
     tgl = ke_wib_naive(df[kc_tgl]).dt.normalize() if kc_tgl else None
     tgl_min = tgl.min().date() if tgl is not None and tgl.notna().any() else hari_ini
+    muat_pref_filter()          # pilihan More Filters terakhir akun ini (sekali per login)
     _vis0 = ss.setdefault("sku_filter_vis", {k: (k in SKU_FILTER_AWAL) for k, _ in SKU_FILTER_DAFTAR})
     _awal = {"region": "All regions", "nama": "All customers", "brand": "All brands", "tagging": "All tagging",
              "dari": tgl_min, "sampai": hari_ini, "cc": "All customer codes", "prod": "All products"}
@@ -1572,7 +1629,14 @@ def _tab_sku():
         b2.download_button(
             f":material/download: Download{f' ({n_pilih_sku})' if n_pilih_sku else ''}",
             _excel_cache(data_dl, startrow=0) if not df_f.empty else b"",   # header di baris 1
-            "hasil_sku_mapping.xlsx",
+            nama_file_unduh("hasil_sku_mapping", [
+                None if ss.sku_f_brand == "All brands" else ss.sku_f_brand,
+                None if ss.sku_f_tagging == "All tagging" else ss.sku_f_tagging,
+                None if ss.sku_f_region == "All regions" else ss.sku_f_region,
+                None if ss.sku_f_nama == "All customers" else ss.sku_f_nama,
+                None if ss.sku_f_cc == "All customer codes" else ss.sku_f_cc,
+                None if ss.sku_f_prod == "All products" else ss.sku_f_prod,
+                "by_select" if n_pilih_sku else None]),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             disabled=df_f.empty,
             type="primary",
@@ -2352,6 +2416,18 @@ def tab_hasil_feedback():
 
 # ── Grafik native (Vega/Altair, tanpa unduh library dari CDN & tanpa iframe) ──
 @st.cache_data(max_entries=6, show_spinner=False)
+def nama_file_unduh(awal: str, filter_aktif: list) -> str:
+    """Nama file unduhan mengikuti filter aktif, mis. hasil_sku_mapping_G2G_NotYet_20261201_145230.xlsx.
+    filter_aktif = nilai filter yang BUKAN default (yang kosong / 'All ...' dilewati). Stempel waktu WIB (tanpa ':' karena
+    tidak boleh ada di nama file). Dihitung saat halaman dirender, jadi menunjukkan waktu data terakhir ditampilkan."""
+    bagian = []
+    for v in filter_aktif:
+        v = re.sub(r"[^A-Za-z0-9_]+", "", str(v or ""))[:24]       # buang spasi/simbol, batasi panjang
+        if v:
+            bagian.append(v)
+    stempel = datetime.datetime.now(ZONA_WAKTU).strftime("%Y%m%d_%H%M%S")
+    return "_".join([awal] + bagian + [stempel]) + ".xlsx"
+
 def _excel_cache(df, startrow=1):
     return hasil_ke_excel(df, startrow=startrow)
 
