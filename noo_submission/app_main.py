@@ -806,6 +806,10 @@ def tab_noo():
         dict(name="Remark",              label="Remark",              kind="text",    width=220, free=True),   # tetap bisa diedit walau DMS Done / DMS & Basis Done
         dict(name="Validasi",            label="Validation",          kind="status",  width=150, options=KOLOM_VALIDASI,
              help="Click to change status"),
+        dict(name="SPV Confirmation",    label="SPV Confirmation",    kind="ro",      width=150,
+             warna={"Confirmed": "background-color:#d3f9d8;color:#1b5e20;font-weight:600",
+                    "Not yet":   "background-color:#fee2e2;color:#b91c1c;font-weight:600"},
+             help="Confirmed = SPV / RSA / BD Support sudah mengonfirmasi outlet ini di SPV Confirmation (NOO / Existing)."),
         dict(name="Store ID",            label="Store ID (Existing: Editable)", kind="storeid", width=210,
              help="Type the Store ID here only when Validation = Existing. Otherwise it is generated automatically."),
         dict(name="Distributor",         label="Distributor",         kind="ro",      width=230),
@@ -826,6 +830,16 @@ def tab_noo():
     # Customer Store Name ditampilkan = Store Name (bukan nama distributor). Hanya tampilan: nilai asli di df_toko
     # tetap dipakai sbg kunci Supabase (Customer Store Code + Customer Store Name), jadi dikembalikan setelah render.
     tampil_grid = ss.snapshot.copy()
+    # Kolom SPV Confirmation (hanya tampilan, tidak disimpan): dari kolom spv_confirmed di INPUT_NOO, dicocokkan lewat
+    # Customer Store Code + Customer Store Name asli. "-" = kolom spv_confirmed belum ada di tabel.
+    _spv_ada, _spv_peta = False, {}
+    for _r in (ambil_raw_noo() or []):
+        _pr = {re.sub(r"[^a-z0-9]", "", str(k).lower()): v for k, v in _r.items()}
+        _spv_ada = _spv_ada or ("spvconfirmed" in _pr)
+        _spv_peta[(str(_pr.get("customerstorecode", "")).strip().upper(), str(_pr.get("customerstorename", "")).strip())] =             str(_pr.get("spvconfirmed", "")).strip().lower() in ("true", "t", "1", "yes")
+    tampil_grid["SPV Confirmation"] = [
+        ("-" if not _spv_ada else "Confirmed" if _spv_peta.get((str(c).strip().upper(), str(n).strip())) else "Not yet")
+        for c, n in zip(ss.snapshot["Customer Store Code"], ss.snapshot["Customer Store Name"])]
     tampil_grid["Customer Store Name"] = tampil_grid["Store Name"]
     hasil_edit = noo_grid(tampil_grid, kolom_grid, key=f"noo_grid_{ss.kunci_editor}",
                           select_all=select_all, warna=warna_css, terkunci=_shared.STATUS_TERKUNCI)

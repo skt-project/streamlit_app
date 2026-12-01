@@ -737,11 +737,19 @@ def _id_spreadsheet(url_atau_id: str) -> str:
     return m.group(1) if m else url_atau_id
 
 @st.cache_data(ttl=600, show_spinner=False)
+def _url_distri_mapping() -> str:
+    """URL CSV tab Distributor Mapping. Dibaca lewat EXPORT (gid tab), bukan gviz: gviz ikut kena FILTER yang sedang aktif di
+    Google Sheet (mis. kolom J disaring Region 1-2 -> Region 3-5 dan banyak distributor hilang dari app). Export selalu
+    membawa semua baris. gid diambil dari HISTORY_GENERATOR; kalau tidak ada, kembali ke gviz."""
+    sid = _id_spreadsheet(HISTORY_GENERATOR)
+    m = re.search(r"gid=(\d+)", HISTORY_GENERATOR)
+    if m:
+        return f"https://docs.google.com/spreadsheets/d/{sid}/export?format=csv&gid={m.group(1)}"
+    return (f"https://docs.google.com/spreadsheets/d/{sid}/gviz/tq"
+            f"?tqx=out:csv&sheet={quote(SHEET_DISTRI.split('!')[0])}&headers=1")
+
 def muat_distributor_dari_sheet() -> pd.DataFrame:
-    nama_sheet = SHEET_DISTRI.split("!")[0]
-    url = (f"https://docs.google.com/spreadsheets/d/{_id_spreadsheet(HISTORY_GENERATOR)}/gviz/tq"
-           f"?tqx=out:csv&sheet={quote(nama_sheet)}&headers=1")
-    df = pd.read_csv(url, dtype=str).fillna("")
+    df = pd.read_csv(_url_distri_mapping(), dtype=str).fillna("")
     df.columns = [c.strip() for c in df.columns]
     df = df[KOLOM_DISTRI]
     df = df[df["Distributor Name"].str.strip().ne("") & df["Distributor Name"].ne("Distributor Name")]
@@ -896,10 +904,7 @@ def max_angka_data_merge() -> dict:
 
 @st.cache_resource(ttl=600, show_spinner=False)  # read-only dict: tanpa salinan/pickle tiap dipanggil
 def muat_distri_code_map() -> dict:
-    nama_sheet = SHEET_DISTRI.split("!")[0]
-    url = (f"https://docs.google.com/spreadsheets/d/{_id_spreadsheet(HISTORY_GENERATOR)}/gviz/tq"
-           f"?tqx=out:csv&sheet={quote(nama_sheet)}&headers=1")
-    df = pd.read_csv(url, dtype=str).fillna("")
+    df = pd.read_csv(_url_distri_mapping(), dtype=str).fillna("")
     if df.shape[1] < 8:
         return {}
     hasil = {}
@@ -925,10 +930,7 @@ def _nk_region(s) -> str:
 
 @st.cache_data(ttl=600, show_spinner=False)
 def muat_region_map() -> dict:
-    nama_sheet = SHEET_DISTRI.split("!")[0]
-    url = (f"https://docs.google.com/spreadsheets/d/{_id_spreadsheet(HISTORY_GENERATOR)}/gviz/tq"
-           f"?tqx=out:csv&sheet={quote(nama_sheet)}&headers=1")
-    df = pd.read_csv(url, dtype=str).fillna("")
+    df = pd.read_csv(_url_distri_mapping(), dtype=str).fillna("")
     hasil = {"nama": {}, "kode": {}}
     if df.shape[1] < 10:
         return hasil
@@ -1003,10 +1005,7 @@ def region_distributor(nama_distributor: str) -> tuple:
 
 @st.cache_resource(ttl=600, show_spinner=False)  # read-only dict: tanpa salinan/pickle tiap dipanggil
 def muat_distri_customer_code_raw() -> dict:
-    nama_sheet = SHEET_DISTRI.split("!")[0]
-    url = (f"https://docs.google.com/spreadsheets/d/{_id_spreadsheet(HISTORY_GENERATOR)}/gviz/tq"
-           f"?tqx=out:csv&sheet={quote(nama_sheet)}&headers=1")
-    df = pd.read_csv(url, dtype=str).fillna("")
+    df = pd.read_csv(_url_distri_mapping(), dtype=str).fillna("")
     if df.shape[1] < 7:
         return {}
     kol_status = next((c for c in df.columns if str(c).strip().lower() == "status"), None)
@@ -1024,10 +1023,7 @@ def muat_distri_customer_code_raw() -> dict:
 
 @st.cache_resource(ttl=600, show_spinner=False)  # read-only dict: tanpa salinan/pickle tiap dipanggil
 def muat_distri_customer_name() -> dict:
-    nama_sheet = SHEET_DISTRI.split("!")[0]
-    url = (f"https://docs.google.com/spreadsheets/d/{_id_spreadsheet(HISTORY_GENERATOR)}/gviz/tq"
-           f"?tqx=out:csv&sheet={quote(nama_sheet)}&headers=1")
-    df = pd.read_csv(url, dtype=str).fillna("")
+    df = pd.read_csv(_url_distri_mapping(), dtype=str).fillna("")
     if df.shape[1] < 2:
         return {}
     kol_status = next((c for c in df.columns if str(c).strip().lower() == "status"), None)

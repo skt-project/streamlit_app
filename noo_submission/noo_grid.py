@@ -101,7 +101,9 @@ export default function (component) {
           const lk = lock && !c.free;      // c.free = kolom tetap bisa diedit walau baris terkunci (mis. Remark)
           h += `<td class="${lk ? 'sid-off' : ''}"><input class="cell" data-i="${i}" data-c="${c.name}" value="${esc(v)}" ${lk ? 'disabled title="' + LOCK_TIP + '"' : ''}></td>`;
         } else {
-          h += `<td class="ro">${esc(v)}</td>`;
+          // c.warna = {nilai: css} -> pewarnaan bersyarat untuk kolom read-only (mis. SPV Confirmation)
+          const sty = (c.warna && c.warna[v]) ? ` style="${esc(c.warna[v])}"` : '';
+          h += `<td class="ro"${sty}>${esc(v)}</td>`;
         }
       });
       h += '</tr>';

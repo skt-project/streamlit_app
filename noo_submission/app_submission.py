@@ -404,10 +404,7 @@ def _hitung_region_dari_master(m, kunci: str, min_porsi: float) -> tuple:
 def _wilayah_per_region_grup() -> dict:
     """{Region kolom J (mis. 'Region 2'): {wilayah kolom F (mis. 'Jabodetabek', 'West Java')}} dari sheet Distributor Mapping.
     Ditaruh di file ini (bukan shared.py) supaya tidak bergantung pada modul shared yang belum ter-reload."""
-    nama_sheet = _shared.SHEET_DISTRI.split("!")[0]
-    url = (f"https://docs.google.com/spreadsheets/d/{_shared._id_spreadsheet(_shared.HISTORY_GENERATOR)}/gviz/tq"
-           f"?tqx=out:csv&sheet={quote(nama_sheet)}&headers=1")
-    df = pd.read_csv(url, dtype=str).fillna("")
+    df = pd.read_csv(_shared._url_distri_mapping(), dtype=str).fillna("")
     hasil = {}
     if df.shape[1] < 10:
         return hasil
@@ -1573,8 +1570,7 @@ def halaman_pengajuan_noo():
                             else:
                                 with st.spinner("Mengirim..."):
                                     wkt = datetime.datetime.now(ZONA_WAKTU).isoformat(timespec="seconds")
-                                    result = sb_insert(TABLE_SUBMIT_NOO,
-                                                       [noo_row_ke_supabase(b,wkt) for _,b in data_bersih.iterrows()])
+                                    result = sb_insert(TABLE_SUBMIT_NOO, [noo_row_ke_supabase(b,wkt) for _,b in data_bersih.iterrows()])
                                 if isinstance(result,dict) and "_error" in result:
                                     set_keterangan_noo("error",f"Gagal: {result['_error']}")
                                 else:
@@ -1723,8 +1719,7 @@ def halaman_pengajuan_noo():
                 else:
                     with st.spinner("Mengirim..."):
                         wkt    = datetime.datetime.now(ZONA_WAKTU).isoformat(timespec="seconds")
-                        result = sb_insert(TABLE_SUBMIT_NOO,
-                                           [noo_row_ke_supabase(b,wkt) for _,b in data_bersih.iterrows()])
+                        result = sb_insert(TABLE_SUBMIT_NOO, [noo_row_ke_supabase(b,wkt) for _,b in data_bersih.iterrows()])
                     if isinstance(result,dict) and "_error" in result:
                         set_keterangan_noo("error",f"Gagal: {result['_error']}")
                     else:

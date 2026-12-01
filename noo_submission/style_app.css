@@ -1202,16 +1202,48 @@ body div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdown"])
   white-space: nowrap !important; overflow: visible !important; text-overflow: clip !important;
 }
 
-/* SEMUA dropdown filter: popup lebih lebar, dan kalau opsi masih lebih panjang bisa digeser ke kanan (scroll horizontal)
-   alih-alih terpotong. Lebar inline list virtual Streamlit sempit, jadi scroll dipasang di lapisan daftar & wadahnya. */
+/* SEMUA dropdown filter: popup lebih lebar (360px). */
 body div[data-baseweb="popover"]:has([role="option"]),
 body div[data-baseweb="popover"]:has([data-testid="stSelectboxVirtualDropdown"]) {
   width: 360px !important; min-width: 260px !important; max-width: 94vw !important;
 }
-body div[data-baseweb="popover"] ul[role="listbox"],
-body div[data-baseweb="popover"] [data-testid="stSelectboxVirtualDropdown"],
-body div[data-baseweb="popover"] [data-testid="stSelectboxVirtualDropdown"] > div {
-  overflow-x: auto !important;
-  overflow-y: auto !important;
-}
-body div[data-baseweb="popover"] [role="option"] { min-width: max-content !important; }
+/* (aturan scroll horizontal & min-width:max-content dihapus: membuat scrollbar sangat panjang dan daftar tampak kosong) */
+
+/* Filter di Store Validation (NOO & SKU), History, dan BD & RSA Check: ukuran SAMA dengan filter di Dashboard
+   (tinggi 30px, huruf 11.5px). Menarget lewat key widget (st-key-<key>), jadi tidak mengubah tombol / widget lain. */
+[class*="st-key-f_"] div[data-baseweb="select"] > div,
+[class*="st-key-sku_f_"] div[data-baseweb="select"] > div,
+[class*="st-key-hist_"] div[data-baseweb="select"] > div,
+[class*="st-key-distributor_spv"] div[data-baseweb="select"] > div,
+[class*="st-key-region_filter_spv"] div[data-baseweb="select"] > div {
+  min-height: 30px !important; font-size: 11.5px !important; }
+[class*="st-key-f_"] div[data-baseweb="select"] *:not([data-testid="stIconMaterial"]),
+[class*="st-key-sku_f_"] div[data-baseweb="select"] *:not([data-testid="stIconMaterial"]),
+[class*="st-key-hist_"] div[data-baseweb="select"] *:not([data-testid="stIconMaterial"]),
+[class*="st-key-distributor_spv"] div[data-baseweb="select"] *:not([data-testid="stIconMaterial"]),
+[class*="st-key-region_filter_spv"] div[data-baseweb="select"] *:not([data-testid="stIconMaterial"]) {
+  font-size: 11.5px !important; }
+[class*="st-key-f_"] div[data-testid="stTextInput"] input,
+[class*="st-key-sku_f_"] div[data-testid="stTextInput"] input,
+[class*="st-key-hist_"] div[data-testid="stTextInput"] input,
+[class*="st-key-distributor_spv"] div[data-testid="stTextInput"] input,
+[class*="st-key-region_filter_spv"] div[data-testid="stTextInput"] input {
+  min-height: 30px !important; height: 30px; font-size: 11.5px !important; }
+[class*="st-key-f_"] div[data-testid="stDateInput"] [data-baseweb="input"],
+[class*="st-key-f_"] div[data-testid="stDateInput"] [data-baseweb="base-input"],
+[class*="st-key-sku_f_"] div[data-testid="stDateInput"] [data-baseweb="input"],
+[class*="st-key-sku_f_"] div[data-testid="stDateInput"] [data-baseweb="base-input"],
+[class*="st-key-hist_"] div[data-testid="stDateInput"] [data-baseweb="input"],
+[class*="st-key-hist_"] div[data-testid="stDateInput"] [data-baseweb="base-input"],
+[class*="st-key-distributor_spv"] div[data-testid="stDateInput"] [data-baseweb="input"],
+[class*="st-key-distributor_spv"] div[data-testid="stDateInput"] [data-baseweb="base-input"],
+[class*="st-key-region_filter_spv"] div[data-testid="stDateInput"] [data-baseweb="input"],
+[class*="st-key-region_filter_spv"] div[data-testid="stDateInput"] [data-baseweb="base-input"] {
+  min-height: 30px !important; height: 30px !important; }
+[class*="st-key-f_"] div[data-testid="stDateInput"] input,
+[class*="st-key-sku_f_"] div[data-testid="stDateInput"] input,
+[class*="st-key-hist_"] div[data-testid="stDateInput"] input,
+[class*="st-key-distributor_spv"] div[data-testid="stDateInput"] input,
+[class*="st-key-region_filter_spv"] div[data-testid="stDateInput"] input {
+  min-height: 30px !important; height: 30px !important; font-size: 11.5px !important;
+  font-family: "Source Sans", "Source Sans Pro", ui-sans-serif, system-ui, sans-serif !important; padding-top: 0; padding-bottom: 0; }
