@@ -98,6 +98,9 @@ CUSTOMER_CODE_OVERRIDES = {
 
 STORE_CODE_FROM_NAME_DIST = "CV SUKSES SEHATI SELARAS - BAU BAU"  
 STORE_CODE_FROM_NAME_PREFIX = "DST356-"  
+# Store code = static Customer Branch Code (e.g. DST305) + the text before the
+# first "-" in Customer Store Name ("R3178 - SAGA BEAUTY" -> "DST305R3178").
+STORE_CODE_BRANCH_PLUS_NAME_HEAD_DIST = "CV SENDISTAR UTAMA ABADI"
 # Master distributor table for BQ lookups
 BQ_MASTER_DISTRIBUTOR_TABLE = "skintific-data-warehouse.gt_schema.master_distributor"
 
@@ -990,6 +993,18 @@ def drop_null_qty(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
     return df[keep].reset_index(drop=True), int((~keep).sum())
 
 
+def drop_blank_po_and_sku(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
+    """Drop rows with BOTH PO Number and Customer SKU Code empty.
+
+    These are report artefacts such as "TOTAL" / subtotal lines, not real orders.
+    Returns (filtered_df, number_of_rows_dropped).
+    """
+    po = series_as_text(df["PO Number"]).str.strip()
+    sku = series_as_text(df["Customer SKU Code"]).str.strip()
+    drop = (po == "") & (sku == "")
+    return df[~drop].reset_index(drop=True), int(drop.sum())
+
+
 def deduplicate_and_sum_qty(df: pd.DataFrame) -> pd.DataFrame:
     """
     Groups by all MASTER_SCHEMA columns except Qty and sums Qty for
@@ -1067,6 +1082,10 @@ def intelligent_mapping(
         else None                                                      # <-- BARU
     )                                                                  # <-- BARU
 
+    head_of_name_mode = distributor.strip().upper().startswith(
+        STORE_CODE_BRANCH_PLUS_NAME_HEAD_DIST
+    )
+
     needed = [c for c in MASTER_SCHEMA if c not in FIXED_FIRST_5]
 
     for target in needed:
@@ -1082,7 +1101,7 @@ def intelligent_mapping(
 
     if enable_fuzzy:
         for target in needed:
-            if target == "Customer Store Code" and store_name_prefix:  # <-- BARU
+            if target == "Customer Store Code" and (store_name_prefix or head_of_name_mode):
                 continue  # dibentuk dari Customer Store Name         # <-- BARU
             if out[target].isna().all():
                 guesses = get_close_matches(
@@ -1116,9 +1135,19 @@ def intelligent_mapping(
         )                                                             #MODIFIKASI DISTRI CV SUKSES SEHATI SELARAS
 
     branch_code_prefix = static_fields.get("Customer Branch Code", "")
+
+    if head_of_name_mode:
+        names = series_as_text(out["Customer Store Name"])
+        out["Customer Store Code"] = names.map(
+            lambda x: branch_code_prefix + x.split("-", 1)[0].strip() if x else ""
+        )
+        effective_mapping["Customer Store Code"] = (
+            f"{branch_code_prefix} + text before '-' in Customer Store Name"
+        )
+
     original_store_code_col = effective_mapping.get("Customer Store Code")
 
-    if not store_name_prefix and branch_code_prefix and original_store_code_col:  # <-- BARU: not store_name_prefix
+    if not store_name_prefix and not head_of_name_mode and branch_code_prefix and original_store_code_col:  # <-- BARU: not store_name_prefix
         store = series_as_text(out["Customer Store Code"])
         out["Customer Store Code"] = store.map(lambda x: branch_code_prefix + x)
         effective_mapping["Customer Store Code"] = (
@@ -1376,6 +1405,12 @@ def render_3m_pipeline(dist: str, brand: str, brand_prefix: str):
             return
 
     # Deduplicate rows and sum Qty
+    mapped, blank_dropped = drop_blank_po_and_sku(mapped)
+    if blank_dropped:
+        st.info(
+            f"ℹ️ **{blank_dropped} row(s)** with an empty PO Number and "
+            "Customer SKU Code were excluded."
+        )
     mapped, qty_dropped = drop_null_qty(mapped)
     if qty_dropped:
         st.info(f"ℹ️ **{qty_dropped} row(s)** with an empty Qty were removed (Qty 0 is kept).")
@@ -1507,17 +1542,97 @@ def _default_sheet_for_brand(brand: str, sheets: List[str], selected_brand: str)
     return sheets[0] if brand == selected_brand else None
 
 
-def _load_sheet_df(uploaded, file_key: str, sheet: Optional[str]) -> pd.DataFrame:
-    """Read one sheet (lower-cased headers), cached per uploaded file across reruns."""
-    cache = st.session_state.get("_sheet_df_cache")
-    if not cache or cache.get("file_key") != file_key:
-        cache = {"file_key": file_key, "dfs": {}}
-        st.session_state["_sheet_df_cache"] = cache
-    if sheet not in cache["dfs"]:
+def promote_header_row(df: pd.DataFrame, excel_row: int) -> pd.DataFrame:
+    """Use sheet row ``excel_row`` (1 = the row already used as header) as the header.
+
+    ``df`` was read with the sheet's first row as header, so its row 0 is Excel
+    row 2. Rows above the chosen one (report titles, blank lines) are dropped.
+    """
+    if excel_row <= 1:
+        return df
+    idx = excel_row - 2
+    if idx >= len(df):
+        return df.iloc[0:0]
+    names = [
+        as_text(v).lower() or f"unnamed: {i}"
+        for i, v in enumerate(df.iloc[idx].tolist())
+    ]
+    out = df.iloc[idx + 1:].reset_index(drop=True)
+    out.columns = uniquify_column_names(names)
+    return out
+
+
+def detect_header_row(df: pd.DataFrame, mapping: Dict[str, str], scan_rows: int = 30) -> int:
+    """Guess the Excel row holding the real header (1 = keep the first row).
+
+    A row scores one point per cell equal to a column name the distributor config
+    (or the master schema) expects. The first row with the top score wins; the
+    current header is kept unless another row clearly beats it.
+    """
+    known = {str(v).strip().lower() for v in mapping.values() if v}
+    known |= {c.lower() for c in MASTER_SCHEMA}
+
+    def score(cells) -> int:
+        return sum(1 for c in cells if as_text(c).lower() in known)
+
+    best_row, best = 1, score(df.columns)
+    for i in range(min(scan_rows, len(df))):
+        sc = score(df.iloc[i].tolist())
+        if sc > best:
+            best_row, best = i + 2, sc
+    if best >= 2:
+        return best_row
+
+    # Fallback (config names not found): title rows are sparse, so take the first
+    # row whose filled-cell count is close to the widest row in the scan window.
+    def filled(cells) -> int:
+        return sum(
+            1 for c in cells
+            if as_text(c) and not as_text(c).lower().startswith("unnamed:")
+        )
+
+    counts = [filled(df.columns)] + [
+        filled(df.iloc[i].tolist()) for i in range(min(scan_rows, len(df)))
+    ]
+    widest = max(counts)
+    if widest < 2:
+        return 1
+    threshold = max(2, 0.8 * widest)
+    for pos, n in enumerate(counts):
+        if n >= threshold:
+            return pos + 1  # counts[0] is Excel row 1, counts[1] is row 2, ...
+    return 1
+
+
+def _load_sheet_df(
+    uploaded, file_key: str, sheet: Optional[str], header_row: int = 1
+) -> pd.DataFrame:
+    """Read one sheet (lower-cased headers), cached per uploaded file across reruns.
+
+    ``header_row`` is the Excel row number that holds the column names.
+    """
+    # One cache entry per uploaded file, so several files can be open at once.
+    all_caches = st.session_state.setdefault("_sheet_df_cache", {})
+    cache = all_caches.setdefault(file_key, {"dfs": {}})
+    raw_key = (sheet, 1)
+    if raw_key not in cache["dfs"]:
         df = read_any_table(uploaded, sheet_name=sheet if sheet is not None else 0)
         df.columns = uniquify_column_names([str(col).lower() for col in df.columns])
-        cache["dfs"][sheet] = df
-    return cache["dfs"][sheet].copy()
+        cache["dfs"][raw_key] = df
+    key = (sheet, header_row)
+    if key not in cache["dfs"]:
+        cache["dfs"][key] = promote_header_row(cache["dfs"][raw_key], header_row)
+    return cache["dfs"][key].copy()
+
+
+# Bump when the mapping/cleaning logic changes: invalidates jobs cached in a
+# running session (a hot-reloaded app would otherwise keep serving old results).
+_JOB_LOGIC_VERSION = 2
+
+
+def _pick_scope(job_key: str) -> str:
+    """Manual picks are shared by every file when several files are uploaded."""
+    return "shared" if st.session_state.get("_shared_picks") else job_key
 
 
 def _compute_standard_job(
@@ -1528,12 +1643,12 @@ def _compute_standard_job(
     (date parsing, groupby, two mapping passes) is the expensive part. Reuse the
     last result while file, sheet, brand, config and manual picks are unchanged."""
     job_key = f"{file_key}|{brand}|{sheet or ''}"
-    picks_prefix = f"manual_map|{job_key}|"
+    picks_prefix = f"manual_map|{_pick_scope(job_key)}|"
     picks = tuple(sorted(
         (k, str(v)) for k, v in st.session_state.items()
         if isinstance(k, str) and k.startswith(picks_prefix)
     ))
-    sig = (job_key, brand_prefix, repr(cfg), picks)
+    sig = (_JOB_LOGIC_VERSION, job_key, brand_prefix, repr(cfg), picks, tuple(df.columns), len(df))
     cache = st.session_state.setdefault("_job_cache", {})
     hit = cache.get(job_key)
     if hit is not None and hit[0] == sig:
@@ -1560,11 +1675,11 @@ def _compute_standard_job_uncached(
     # choice is already available here even though the widget is drawn later.
     manual_mapping: Dict[str, str] = {}
     for target in base_failed:
-        choice = st.session_state.get(f"manual_map|{job_key}|{target}", _NOT_MAPPED)
+        choice = st.session_state.get(f"manual_map|{_pick_scope(job_key)}|{target}", _NOT_MAPPED)
         if choice != _NOT_MAPPED and choice in df.columns:
             manual_mapping[target] = choice
 
-    addr_choice = st.session_state.get(f"manual_map|{job_key}|{_ADDRESS_COL}", _NOT_MAPPED)
+    addr_choice = st.session_state.get(f"manual_map|{_pick_scope(job_key)}|{_ADDRESS_COL}", _NOT_MAPPED)
     if addr_choice != _NOT_MAPPED and addr_choice in df.columns:
         manual_mapping[_ADDRESS_COL] = addr_choice
 
@@ -1574,12 +1689,14 @@ def _compute_standard_job_uncached(
         date_fix_log=date_fixes, manual_mapping=manual_mapping,
     )
 
+    mapped, blank_dropped = drop_blank_po_and_sku(mapped)
     mapped, qty_dropped = drop_null_qty(mapped)
     rows_before = len(mapped)
     mapped = deduplicate_and_sum_qty(mapped)
     mapped = force_text_columns(mapped)
 
     return {
+        "blank_dropped": blank_dropped,
         "qty_dropped": qty_dropped,
         "brand": brand, "sheet": sheet, "job_key": job_key, "df": df,
         "base_failed": base_failed, "manual_mapping": manual_mapping,
@@ -1592,6 +1709,11 @@ def _compute_standard_job_uncached(
 def _render_standard_job(job: Dict, cfg: Dict) -> None:
     """Show preview, result sample and mapping log for one computed job."""
     mapped = job["mapped"]
+    if job.get("blank_dropped"):
+        st.info(
+            f"ℹ️ **{job['blank_dropped']} row(s)** with an empty PO Number and "
+            "Customer SKU Code (e.g. TOTAL lines) were excluded."
+        )
     if job.get("qty_dropped"):
         st.info(
             f"ℹ️ **{job['qty_dropped']} row(s)** with an empty Qty were removed (Qty 0 is kept)."
@@ -1655,7 +1777,7 @@ def _render_manual_picker(job: Dict, cfg: Dict) -> None:
         cols_ui[i % 2].selectbox(
             f"{target}  (config expects: {expected})",
             options,
-            key=f"manual_map|{job['job_key']}|{target}",
+            key=f"manual_map|{_pick_scope(job['job_key'])}|{target}",
         )
 
 
@@ -1673,24 +1795,171 @@ def _render_address_picker(job: Dict, cfg: Dict, label_suffix: str = "") -> None
         f"{_ADDRESS_COL} (optional){label_suffix}"
         + (f"  (config expects: {configured})" if configured else ""),
         options,
-        key=f"manual_map|{job['job_key']}|{_ADDRESS_COL}",
+        key=f"manual_map|{_pick_scope(job['job_key'])}|{_ADDRESS_COL}",
         help="Leave as 'not mapped' to use the static address from the config.",
     )
 
 
 def render_standard_pipeline(dist: str):
-    """Handles upload + conversion for standard distributor formats.
+    """Upload one or more distributor files; each file is converted in its own tab
+    (with its own brand selection) when several are uploaded."""
+    uploaded_files = st.file_uploader(
+        "Upload Distributor File(s) (.xlsx/.csv)",
+        type=["xlsx", "xlsm", "xls", "csv", "ods"],
+        accept_multiple_files=True,
+    )
+    if not uploaded_files:
+        return
+
+    shared = len(uploaded_files) > 1
+    st.session_state["_shared_picks"] = shared
+    if not shared:
+        _render_standard_file(dist, uploaded_files[0])
+        return
+
+    # Several files: one tab per file, but ONE column mapping (below the tabs)
+    # that applies to all of them.
+    all_jobs: List[Dict] = []
+    metas: List[Dict] = []
+    file_tabs = st.tabs([f"📄 {f.name}" for f in uploaded_files])
+    for f, tab in zip(uploaded_files, file_tabs):
+        with tab:
+            jobs, meta = _render_standard_file(dist, f, shared_picks=True)
+        all_jobs.extend(jobs)
+        if meta:
+            metas.append(meta)
+    cfg = get_config(dist)
+    if cfg and all_jobs:
+        _render_shared_pickers(all_jobs, cfg)
+    if cfg and metas:
+        st.divider()
+        _render_shared_outputs(dist, cfg, metas)
+
+
+# Labels whose rows are combined into ONE file, also across different files.
+_MERGE_LABELS = ("NEXTPRIME", "BODIBREZE", "NXP_BB")
+
+
+def _collect_output_frames(dist: str, cfg: Dict, metas: List[Dict]) -> List[Tuple[str, str, pd.DataFrame]]:
+    """(file name, brand label, frame) for every converted brand of every file."""
+    static_code = cfg["static_fields"].get("Customer Code", "")
+    items: List[Tuple[str, str, pd.DataFrame]] = []
+    for m in metas:
+        if m["single"]:
+            job = m["jobs"][0]
+            groups = split_by_sku_prefix(job["mapped"], job["brand"])
+            for label, frame in groups.items():
+                if len(groups) > 1:
+                    frame = apply_split_customer_code(frame, label, dist, static_code)
+                items.append((m["name"], label, frame))
+        else:
+            for j in m["jobs"]:
+                items.append((m["name"], j["brand"], j["mapped"]))
+    return items
+
+
+def _render_shared_outputs(dist: str, cfg: Dict, metas: List[Dict]) -> None:
+    """One Generate for all files. BODIBREZE / NEXTPRIME results from any file are
+    merged into a single download; every other brand stays one download per file."""
+    sig = tuple(m["file_key"] for m in metas)
+    ss = st.session_state
+
+    def _generate() -> None:
+        ss["_shared_error"] = None
+        try:
+            items = _collect_output_frames(dist, cfg, metas)
+            merge = [it for it in items if it[1] in _MERGE_LABELS]
+            rest = [it for it in items if it[1] not in _MERGE_LABELS]
+            outs: List[Dict] = []
+            if len(merge) > 1:
+                labels = list(dict.fromkeys(l for _, l, _ in merge))
+                label = "_".join(labels)
+                outs.append({
+                    "row": " + ".join(labels) + f" (merged, {len({n for n, _, _ in merge})} file)",
+                    "label": label,
+                    "frame": force_text_columns(
+                        pd.concat([f for _, _, f in merge], ignore_index=True)
+                    ),
+                })
+            else:
+                rest = merge + rest
+            for name, label, frame in rest:
+                outs.append({"row": f"{name} → {label}", "label": label, "frame": frame})
+            ss["_shared_outputs"] = {
+                "sig": sig,
+                "items": [
+                    {
+                        "row": o["row"],
+                        "label": o["label"],
+                        "data": to_excel_bytes(o["frame"], "MappedData"),
+                        "name": output_file_name(dist, o["label"]),
+                    }
+                    for o in outs
+                ],
+            }
+        except Exception as e:
+            ss["_shared_error"] = f"Error generating download file: {e}"
+
+    st.button("⚙️ Generate all", type="primary", on_click=_generate, key="generate_all")
+    if ss.get("_shared_error"):
+        st.error(ss["_shared_error"])
+    result = ss.get("_shared_outputs")
+    if not result or result["sig"] != sig:
+        return
+    for i, item in enumerate(result["items"]):
+        c_name, c_dl = st.columns([5, 2], vertical_alignment="center")
+        c_name.markdown(f"**📄 {item['row']}**")
+        c_dl.download_button(
+            f"📥 {item['label']}",
+            data=item["data"],
+            file_name=item["name"],
+            mime=_XLSX_MIME,
+            key=f"dl_all|{i}|{item['name']}",
+            help=item["name"],
+        )
+
+
+def _render_shared_pickers(jobs: List[Dict], cfg: Dict) -> None:
+    """One Customer Address + manual column mapping section for all uploaded files.
+
+    Targets/columns are the union over files; a pick is applied to every file that
+    has a column with that name (files without it keep the config result)."""
+    columns = list(dict.fromkeys(c for j in jobs for c in j["df"].columns))
+    options = [_NOT_MAPPED] + columns
+    st.divider()
+    st.subheader("Column Mapping (applies to all files)")
+    configured = cfg["mapping"].get(_ADDRESS_COL, "")
+    st.selectbox(
+        f"{_ADDRESS_COL} (optional)"
+        + (f"  (config expects: {configured})" if configured else ""),
+        options,
+        key=f"manual_map|shared|{_ADDRESS_COL}",
+        help="Leave as 'not mapped' to use the static address from the config.",
+    )
+    targets = list(dict.fromkeys(t for j in jobs for t in j["base_failed"]))
+    if not targets:
+        return
+    st.warning(
+        "⚠️ Some columns in the config were not found in one or more files. "
+        "Pick the matching column below; it is used for every file that has it "
+        "(leave as *not mapped* to keep it empty). Press Generate again to refresh downloads."
+    )
+    cols_ui = st.columns(2)
+    for i, target in enumerate(targets):
+        cols_ui[i % 2].selectbox(
+            f"{target}  (config expects: {cfg['mapping'].get(target, 'N/A')})",
+            options,
+            key=f"manual_map|shared|{target}",
+        )
+
+
+def _render_standard_file(dist: str, uploaded, shared_picks: bool = False) -> Tuple[List[Dict], Optional[object]]:
+    """Conversion UI for ONE uploaded file.
 
     A workbook with several sheets lets the user choose, per brand, which sheet
     holds that brand's data; every chosen brand is converted with its own brand
     prefix and the results are combined into one download.
     """
-    uploaded = st.file_uploader(
-        "Upload Distributor File (.xlsx/.csv)", type=["xlsx", "xlsm", "xls", "csv", "ods"]
-    )
-    if not uploaded:
-        return
-
     file_key = (
         f"{dist}|{getattr(uploaded, 'name', '')}|{getattr(uploaded, 'size', '')}"
         f"|{getattr(uploaded, 'file_id', '')}"
@@ -1701,11 +1970,12 @@ def render_standard_pipeline(dist: str):
 
     # Converter state lives in session_state so it survives reruns; reset per file.
     ss = st.session_state
-    if ss.get("_conv_file_key") != file_key:
-        ss["_conv_file_key"] = file_key
-        ss["_conv_rows"] = [0]
-        ss["_conv_next_id"] = 1
-        ss["_generated"] = {}  # {brand: {"data": bytes, "name": str}}
+    # Per-file state, so several uploaded files don't overwrite each other.
+    state = ss.setdefault("_conv_state", {}).setdefault(
+        file_key,
+        # "generated": {brand: {"data": bytes, "name": str}}
+        {"rows": [0], "next_id": 1, "generated": {}},
+    )
 
     assignments: List[Tuple[str, Optional[str]]] = []
     if len(sheets) > 1:
@@ -1715,7 +1985,7 @@ def render_standard_pipeline(dist: str):
             "then use *Add Sheet Converter* to convert another brand. "
             "A brand already used by another converter is not offered again."
         )
-        rows: List[int] = ss["_conv_rows"]
+        rows: List[int] = state["rows"]
         max_rows = min(len(sheets), len(BRAND_OPTIONS))
         brand_key = lambda rid: f"conv_brand|{file_key}|{rid}"  # noqa: E731
 
@@ -1734,20 +2004,21 @@ def render_standard_pipeline(dist: str):
             assignments.append((chosen, sheet))
 
         def _add_converter():
-            ss["_conv_rows"].append(ss["_conv_next_id"])
-            ss["_conv_next_id"] += 1
+            state["rows"].append(state["next_id"])
+            state["next_id"] += 1
 
         def _remove_converter():
-            if len(ss["_conv_rows"]) > 1:
-                ss["_conv_rows"].pop()
+            if len(state["rows"]) > 1:
+                state["rows"].pop()
 
         b_add, b_remove, _ = st.columns([1, 1, 4])
         b_add.button(
             "➕ Add Sheet Converter", on_click=_add_converter,
-            disabled=len(rows) >= max_rows,
+            disabled=len(rows) >= max_rows, key=f"add_conv|{file_key}",
         )
         b_remove.button(
-            "➖ Remove last", on_click=_remove_converter, disabled=len(rows) <= 1
+            "➖ Remove last", on_click=_remove_converter, disabled=len(rows) <= 1,
+            key=f"rm_conv|{file_key}",
         )
     else:
         brand = st.selectbox("Select Brand", BRAND_OPTIONS, key=f"single_brand|{file_key}")
@@ -1759,7 +2030,7 @@ def render_standard_pipeline(dist: str):
             "Configuration for the selected distributor was not found. "
             "Please contact an administrator."
         )
-        return
+        return [], None
 
     # Convert every (brand, sheet) pair
     multi = len(assignments) > 1
@@ -1773,7 +2044,16 @@ def render_standard_pipeline(dist: str):
         with pane:
             st.write("Preview of uploaded data:")
             try:
-                df = _load_sheet_df(uploaded, file_key, sheet)
+                raw = _load_sheet_df(uploaded, file_key, sheet, 1)
+                hdr_row = st.number_input(
+                    "Header row (Excel row number)",
+                    min_value=1, max_value=len(raw) + 1,
+                    value=min(detect_header_row(raw, cfg["mapping"]), len(raw) + 1),
+                    step=1, key=f"hdr_row|{file_key}|{sheet or ''}",
+                    help="Row that holds the column names. Auto-detected; "
+                         "change it if the file has title rows above the header.",
+                )
+                df = _load_sheet_df(uploaded, file_key, sheet, int(hdr_row))
             except Exception as e:
                 st.error(f"Error reading the uploaded file: {e}")
                 continue
@@ -1793,68 +2073,103 @@ def render_standard_pipeline(dist: str):
             jobs.append(job)
 
     if not jobs:
-        return
+        return [], None
 
-    # Single-sheet file: original behaviour, one direct download
-    if len(sheets) <= 1:
+    single_sheet = len(sheets) <= 1
+
+    def pickers_section() -> None:
         _render_address_pickers(jobs, cfg, multi)
-        try:
-            render_split_downloads(
-                jobs[0]["mapped"], dist, jobs[0]["brand"], key_prefix=f"dl1|{file_key}",
-                static_code=cfg["static_fields"].get("Customer Code", ""),
-            )
-        except Exception as e:
-            st.error(f"Error generating download file: {e}")
-        _render_manual_pickers(jobs, cfg, multi)
-        return
+        _render_manual_pickers(jobs, cfg, multi, regenerate_hint=not single_sheet)
 
-    # Generate: one file per brand, named with brand + generate time
-    st.divider()
-    _render_address_pickers(jobs, cfg, multi)
-    if st.button("⚙️ Generate", type="primary"):
-        # File names get their timestamp now, at click time, not when the page renders.
-        try:
-            # Brands in a merge group are written into ONE file (rows combined).
-            by_brand = {j["brand"]: j for j in jobs}
-            merged = [b for b in _MERGED_BRANDS if b in by_brand]
-            outputs: Dict[str, pd.DataFrame] = {
-                b: j["mapped"] for b, j in by_brand.items() if b not in merged
-            }
-            if len(merged) > 1:
-                label = " + ".join(merged)
-                outputs[label] = force_text_columns(
-                    pd.concat([by_brand[b]["mapped"] for b in merged], ignore_index=True)
+    def output_section(title: Optional[str] = None, slots: int = 1) -> None:
+        """Generate button + downloads (drawn below the column mapping).
+
+        With ``title`` (several files) everything sits in ONE compact row:
+        file name | Generate | download buttons side by side."""
+        # Single-sheet file: original behaviour, one direct download
+        if single_sheet:
+            if title:
+                st.markdown(f"**📄 {title}**")
+            try:
+                render_split_downloads(
+                    jobs[0]["mapped"], dist, jobs[0]["brand"], key_prefix=f"dl1|{file_key}",
+                    static_code=cfg["static_fields"].get("Customer Code", ""),
                 )
-            else:
-                for b in merged:
-                    outputs[b] = by_brand[b]["mapped"]
-            # Drop stale entries that this generate supersedes (e.g. separate
-            # NEXTPRIME / BODIBREZE files from before they were merged).
-            for b in [*by_brand, " + ".join(_MERGED_BRANDS)]:
-                ss["_generated"].pop(b, None)
-            for label, frame in outputs.items():
-                fname = label.replace(" + ", "_")
-                ss["_generated"][label] = {
-                    "data": to_excel_bytes(frame, "MappedData"),
-                    "name": output_file_name(dist, fname),
-                }
-        except Exception as e:
-            st.error(f"Error generating download file: {e}")
+            except Exception as e:
+                st.error(f"Error generating download file: {e}")
+            return
 
-    generated = ss.get("_generated", {})
-    if generated:
-        st.subheader("Downloads")
-        for b, item in generated.items():
-            st.download_button(
-                f"📥 Download {b}",
+        def _generate() -> None:
+            # Runs as a button callback, before the rerun draws the row, so the
+            # new downloads show up immediately. File names get their timestamp
+            # at click time.
+            state["error"] = None
+            try:
+                # Brands in a merge group are written into ONE file (rows combined).
+                by_brand = {j["brand"]: j for j in jobs}
+                merged = [b for b in _MERGED_BRANDS if b in by_brand]
+                outputs: Dict[str, pd.DataFrame] = {
+                    b: j["mapped"] for b, j in by_brand.items() if b not in merged
+                }
+                if len(merged) > 1:
+                    label = " + ".join(merged)
+                    outputs[label] = force_text_columns(
+                        pd.concat([by_brand[b]["mapped"] for b in merged], ignore_index=True)
+                    )
+                else:
+                    for b in merged:
+                        outputs[b] = by_brand[b]["mapped"]
+                # Every Generate replaces ALL earlier results: brands the user has
+                # since switched away from (e.g. SKINTIFIC before G2G was picked)
+                # or that are now merged must not linger as downloads.
+                state["generated"].clear()
+                for label, frame in outputs.items():
+                    fname = label.replace(" + ", "_")
+                    state["generated"][label] = {
+                        "data": to_excel_bytes(frame, "MappedData"),
+                        "name": output_file_name(dist, fname),
+                    }
+            except Exception as e:
+                state["error"] = f"Error generating download file: {e}"
+
+        generated = state["generated"]
+        mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if title:
+            # Same number of columns in every row, so the rows line up.
+            cols = st.columns([4, 1.2] + [1.6] * max(slots, len(generated)), vertical_alignment="center")
+            cols[0].markdown(f"**📄 {title}**")
+            gen_col, dl_cols = cols[1], cols[2:]
+        else:
+            gen_col, dl_cols = st, [st] * len(generated)
+        gen_col.button(
+            "⚙️ Generate", type="primary", key=f"generate|{file_key}",
+            on_click=_generate,
+        )
+        for col, (b, item) in zip(dl_cols, generated.items()):
+            col.download_button(
+                f"📥 {b}",
                 data=item["data"],
                 file_name=item["name"],
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                mime=mime,
                 key=f"dl|{file_key}|{b}",
+                help=item["name"],
             )
-            st.caption(item["name"])
+        if state.get("error"):
+            st.error(state["error"])
 
-    _render_manual_pickers(jobs, cfg, multi, regenerate_hint=True)
+    if shared_picks:
+        # The caller draws one shared column mapping, then one Generate for all files.
+        return jobs, {
+            "name": getattr(uploaded, "name", file_key),
+            "jobs": jobs,
+            "single": single_sheet,
+            "file_key": file_key,
+        }
+    st.divider()
+    pickers_section()
+    st.divider()
+    output_section()
+    return jobs, None
 
 
 def _render_manual_pickers(
