@@ -2097,7 +2097,8 @@ def _history_sku():
     if f3.button(":material/refresh: Refresh", key="hist_sku_refresh", width="stretch"):
         ambil_history_sku.clear(); st.rerun()
 
-    tampil = out
+    mask_cc = _filter_company_customer(out, "Customer Code", "Customer Name", "hist_sku")
+    tampil = out[mask_cc]
     if pilih_bulan != "All months":
         tampil = tampil[tampil["Month"] == pilih_bulan]
     if cari.strip():
@@ -2117,6 +2118,22 @@ def _history_sku():
     tabel_sku = tampil.drop(columns=["Month"])
     st.dataframe(tabel_sku.style.map(lambda v: warna_tag.get(v, ""), subset=["Tagging"]), hide_index=True, width="stretch",
                  height=min(len(tampil) * 35 + 38, 560))
+
+def _filter_company_customer(out: pd.DataFrame, kolom: str, kolom_distri: str, key: str) -> pd.Series:
+    """Dua selectbox berjenjang Distributor > Customer Code; mengembalikan mask baris yang lolos."""
+    kode = out[kolom].fillna("").astype(str).str.strip()
+    cc   = out[kolom_distri].fillna("").astype(str).str.strip()
+    c1, c2 = st.columns(2)
+    sem_cc = "All distributors"
+    pilih_cc = c1.selectbox("Distributor", [sem_cc] + sorted(x for x in cc.unique() if x), key=f"{key}_distri")
+    m = pd.Series(True, index=out.index)
+    if pilih_cc != sem_cc:
+        m &= cc == pilih_cc
+    sem_k = "All customer codes"
+    pilih_k = c2.selectbox("Customer Code", [sem_k] + sorted(k for k in kode[m].unique() if k), key=f"{key}_kode")
+    if pilih_k != sem_k:
+        m &= kode == pilih_k
+    return m
 
 def halaman_history():
     st.markdown(komponen.html_breadcrumb("History"), unsafe_allow_html=True)
@@ -2196,6 +2213,8 @@ def _history_noo():
     out["Distributor"]         = df[k_distri].fillna("").astype(str) if k_distri else ""
     out["City"]                = df[k_city].fillna("").astype(str) if k_city else ""
     out["Status"]              = df[k_tag].fillna("").astype(str) if k_tag else ""
+    k_cc_f = ambil("Customer Code")
+    out["_Customer Code"]      = df[k_cc_f].fillna("").astype(str) if k_cc_f else ""
 
     f1, f2, f3 = st.columns([1.2, 2.4, 0.9], vertical_alignment="bottom")
     bulan = ["All months"] + sorted([m for m in out["Month"].unique() if m != "-"], reverse=True)
@@ -2205,7 +2224,8 @@ def _history_noo():
     if f3.button(":material/refresh: Refresh", key="hist_refresh", width="stretch"):
         ambil_history_noo.clear(); st.rerun()
 
-    tampil = out
+    mask_cc = _filter_company_customer(out, "_Customer Code", "Distributor", "hist_noo")
+    tampil = out[mask_cc]
     if pilih_bulan != "All months":
         tampil = tampil[tampil["Month"] == pilih_bulan]
     if cari.strip():
@@ -2224,7 +2244,7 @@ def _history_noo():
     # label status ramah-pengguna + conditional formatting
     label_status = _shared.LABEL_HISTORY      # pemetaan status -> label ada di shared.py (LABEL_HISTORY)
     warna_status = _shared.WARNA_HISTORY
-    tabel = tampil.drop(columns=["Month"]).copy()
+    tabel = tampil.drop(columns=["Month", "_Customer Code"]).copy()
     tabel["Status"] = tabel["Status"].map(lambda s: label_status.get(s.strip(), s))
     st.dataframe(tabel.style.map(lambda v: warna_status.get(v, ""), subset=["Status"]),
                  hide_index=True, width="stretch",

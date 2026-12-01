@@ -2877,6 +2877,11 @@ def halaman_riwayat():
     rows = _riwayat_cache()
     if rows:
         df_riwayat = pd.DataFrame(rows)
+        if "pengguna" in df_riwayat.columns:
+            daftar_user = sorted({str(u).strip() for u in df_riwayat["pengguna"].dropna() if str(u).strip()}, key=str.lower)
+            pilih_user = st.selectbox("User", ["All users"] + daftar_user, key="riw_f_user")
+            if pilih_user != "All users":
+                df_riwayat = df_riwayat[df_riwayat["pengguna"].astype(str).str.strip() == pilih_user]
         kolom_tampil = {"waktu":"Waktu","pengguna":"Pengguna","aksi":"Aksi","detail":"Detail","total":"Total"}
         kolom_ada    = [k for k in kolom_tampil if k in df_riwayat.columns]
         df_riwayat   = df_riwayat[kolom_ada].rename(columns=kolom_tampil)
