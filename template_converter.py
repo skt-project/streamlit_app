@@ -1082,8 +1082,8 @@ def intelligent_mapping(
         else None                                                      # <-- BARU
     )                                                                  # <-- BARU
 
-    head_of_name_mode = distributor.strip().upper().startswith(
-        STORE_CODE_BRANCH_PLUS_NAME_HEAD_DIST
+    head_of_name_mode = (
+        distributor.strip().upper() == STORE_CODE_BRANCH_PLUS_NAME_HEAD_DIST
     )
 
     needed = [c for c in MASTER_SCHEMA if c not in FIXED_FIRST_5]
@@ -1143,6 +1143,11 @@ def intelligent_mapping(
         )
         effective_mapping["Customer Store Code"] = (
             f"{branch_code_prefix} + text before '-' in Customer Store Name"
+        )
+        # Customer Store Name = teks setelah "-" ("R3178 - SAGA BEAUTY" -> "SAGA BEAUTY");
+        # kalau tidak ada "-", nama dibiarkan apa adanya.
+        out["Customer Store Name"] = names.map(
+            lambda x: x.split("-", 1)[1].strip() if "-" in x else x
         )
 
     original_store_code_col = effective_mapping.get("Customer Store Code")
