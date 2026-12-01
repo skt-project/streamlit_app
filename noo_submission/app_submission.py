@@ -2463,6 +2463,7 @@ def main():
             st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
     except FileNotFoundError:
         st.error(f"CSS tidak ketemu di: {CSS_PATH}")
+    _shared.pasang_dropdown_otomatis()      # lebar popup dropdown mengikuti opsi terpanjang (tidak terpotong)
     if ss.get("pesan_toast"):
         _shared.tampilkan_toast_warna(ss.pop("pesan_toast"), ss.pop("pesan_toast_icon", ":material/check_circle:"))
     if str(user.get("tagging") or "").strip().upper() == "RSA":

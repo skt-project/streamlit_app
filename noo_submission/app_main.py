@@ -3988,6 +3988,7 @@ def main():
             st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
     except FileNotFoundError:
         st.error(f"CSS tidak ketemu di: {CSS_PATH}")
+    _shared.pasang_dropdown_otomatis()      # lebar popup dropdown mengikuti opsi terpanjang (tidak terpotong)
 
     if ss.get("pesan_toast"):
         st.toast(ss.pop("pesan_toast"), icon=ss.pop("pesan_toast_icon",":material/check_circle:"))

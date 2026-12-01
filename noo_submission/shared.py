@@ -1214,6 +1214,35 @@ def hasil_ke_excel(df: pd.DataFrame, startrow: int = 1) -> bytes:
             sel.border = Border()
     return buffer.getvalue()
 
+def pasang_dropdown_otomatis():
+    """Popup dropdown (selectbox) menyesuaikan lebarnya dengan opsi terpanjang yang sedang tampil, supaya nama panjang tidak
+    terpotong. CSS saja tidak cukup: daftar virtual Streamlit memberi lebar inline sempit. Skrip ini dipasang SEKALI per
+    halaman (penanda di window induk), memantau popup yang muncul, dan mengukur lebar teks tiap opsi."""
+    st.components.v1.html("""<script>
+(function(){
+  var W = window.parent; if (!W || W.__skpDdInit) return; W.__skpDdInit = true;
+  var D = W.document, antre = false;
+  function sesuaikan(pop){
+    try {
+      var opsi = pop.querySelectorAll('[role="option"]');
+      if (!opsi.length) return;
+      var maks = 0;
+      opsi.forEach(function(o){ maks = Math.max(maks, o.scrollWidth); });
+      var kiri = pop.getBoundingClientRect().left;
+      var tersedia = Math.max(220, W.innerWidth - kiri - 12);
+      var lebar = Math.min(Math.max(maks + 36, 200), tersedia);
+      pop.style.setProperty('width', lebar + 'px', 'important');
+      pop.style.setProperty('min-width', '200px', 'important');
+      pop.style.setProperty('max-width', '96vw', 'important');
+    } catch(e) {}
+  }
+  function pindai(){ antre = false; D.querySelectorAll('div[data-baseweb="popover"]').forEach(sesuaikan); }
+  new W.MutationObserver(function(){ if (!antre) { antre = true; W.requestAnimationFrame(pindai); } })
+    .observe(D.body, {childList: true, subtree: true});
+  D.addEventListener('scroll', function(){ if (!antre) { antre = true; W.requestAnimationFrame(pindai); } }, true);
+})();
+</script>""", height=0)
+
 def nama_pengguna_sesi() -> str:
     user  = st.session_state.get("user") or {}
     uname = str(user.get("username", "")).strip()
