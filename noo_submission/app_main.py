@@ -841,9 +841,15 @@ def tab_noo():
         _pr = {re.sub(r"[^a-z0-9]", "", str(k).lower()): v for k, v in _r.items()}
         _spv_ada = _spv_ada or ("spvconfirmed" in _pr)
         _spv_peta[(str(_pr.get("customerstorecode", "")).strip().upper(), str(_pr.get("customerstorename", "")).strip())] =             str(_pr.get("spvconfirmed", "")).strip().lower() in ("true", "t", "1", "yes")
+    # Validation selain Need Review / Existing (Generate ID, DMS Done, DMS & Basis Done) = outlet sudah lewat tahap konfirmasi
+    # -> otomatis tampil Confirmed, walau spv_confirmed di INPUT_NOO belum True. Existing / Need Review tetap ikut spv_confirmed.
+    _tahap_konfirmasi = (STATUS_REVIEW, "Existing")
     tampil_grid["SPV Confirmation"] = [
-        ("-" if not _spv_ada else "Confirmed" if _spv_peta.get((str(c).strip().upper(), str(n).strip())) else "Not yet")
-        for c, n in zip(ss.snapshot["Customer Store Code"], ss.snapshot["Customer Store Name"])]
+        ("-" if not _spv_ada
+         else "Confirmed" if (str(v).strip() not in _tahap_konfirmasi
+                              or _spv_peta.get((str(c).strip().upper(), str(n).strip())))
+         else "Not yet")
+        for c, n, v in zip(ss.snapshot["Customer Store Code"], ss.snapshot["Customer Store Name"], ss.snapshot["Validasi"])]
     tampil_grid["Customer Store Name"] = tampil_grid["Store Name"]
     hasil_edit = noo_grid(tampil_grid, kolom_grid, key=f"noo_grid_{ss.kunci_editor}",
                           select_all=select_all, warna=warna_css, terkunci=_shared.STATUS_TERKUNCI)
