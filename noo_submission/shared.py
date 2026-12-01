@@ -748,6 +748,7 @@ def _url_distri_mapping() -> str:
     return (f"https://docs.google.com/spreadsheets/d/{sid}/gviz/tq"
             f"?tqx=out:csv&sheet={quote(SHEET_DISTRI.split('!')[0])}&headers=1")
 
+@st.cache_data(ttl=600, show_spinner=False)   # dulu TANPA cache: tiap rerun (tiap pilih NOO/Existing) mengunduh Google Sheet
 def muat_distributor_dari_sheet() -> pd.DataFrame:
     df = pd.read_csv(_url_distri_mapping(), dtype=str).fillna("")
     df.columns = [c.strip() for c in df.columns]

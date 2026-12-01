@@ -3960,7 +3960,9 @@ def dialog_notifikasi():
                         + '</div>', unsafe_allow_html=True)
         if len(daftar) > 6:
             st.caption(f"+ {len(daftar) - 6} more")
-        st.button(label_btn, key=f"notif_go_{kunci}", on_click=aksi)
+        if st.button(label_btn, key=f"notif_go_{kunci}"):
+            aksi()
+            st.rerun()      # rerun seluruh app (bukan hanya dialog) supaya dialog tertutup dan halaman benar-benar pindah
     if not ada:
         st.info("Nothing waiting. All caught up!")
 

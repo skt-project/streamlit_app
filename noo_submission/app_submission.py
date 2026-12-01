@@ -1796,14 +1796,24 @@ def _opsi_store_id(distributor: str, region: tuple) -> tuple:
              for cid, nama in zip(sub["Cust ID"], sub["Store Name"]) if cid.strip()}
     return tuple(sorted(label))
 
-def _isi_store_id_otomatis(pasangan):
+def _isi_store_id_otomatis(kandidat):
+    """kandidat: (kid, kode Similarity, distributor, region). Tidak perlu 'Load Store ID' dulu:
+    opsi dropdown dihitung di sini, lalu dropdown baris tersebut ikut diaktifkan."""
     ss = st.session_state
-    for k, kode in pasangan:
-        if ss.get(f"spv_jenis_{k}") == "Existing" and not str(ss.get(f"spv_sid_{k}", "") or "").strip():
-            for label in ss.get(f"spv_opsi_{k}", ()):
-                if _id_dari_label(label).upper() == str(kode).strip().upper():
-                    ss[f"spv_sid_{k}"] = label
-                    break
+    for k, kode, distributor, region in kandidat:
+        if ss.get(f"spv_jenis_{k}") != "Existing" or str(ss.get(f"spv_sid_{k}", "") or "").strip():
+            continue
+        if str(kode).strip() in ("", "-"):
+            continue
+        try:
+            opsi = _opsi_store_id(distributor, region)
+        except Exception:
+            continue
+        for label in opsi:
+            if _id_dari_label(label).upper() == str(kode).strip().upper():
+                ss[f"spv_sid_{k}"] = label
+                ss.setdefault("spv_sid_aktif", set()).add(k)
+                break
 
 def _tagging_dari_jenis(jenis: str) -> str:
     return STATUS_REVIEW if jenis == "NOO" else jenis
@@ -1849,6 +1859,80 @@ def _sinkron_baris_luar_halaman(b):
     else:
         b["store_id_validasi"] = ""
     b["keterangan"] = ss.get(kk, b["keterangan"])
+
+
+@st.fragment   # tiap baris fragment sendiri: ubah dropdown/remark HANYA me-render ulang baris ini, bukan seluruh tabel
+def _baris_spv(b):
+    ss = st.session_state
+    k = _kid(b)
+    kunci_jenis, kunci_sid, kunci_ket = f"spv_jenis_{k}",f"spv_sid_{k}",f"spv_ket_{k}"
+    ss.setdefault(kunci_jenis, b["jenis_outlet"])
+    ss.setdefault(kunci_ket, b["keterangan"])
+    with st.container(key=f"baris_spv_{k}"):
+        c_no,c_kode,c_distri,c_region_asli,c_brand,c_nama,c_alamat,c_kota,c_sim_nama,c_sim_distri,c_sim_kode,c_sim_alamat,c_sim_kota,c_sim_region,c_jenis,c_sid,c_ket = \
+            st.columns(LEBAR_KOLOM_SPV)
+        c_no.markdown(komponen.html_sel_teks(b["no"]), unsafe_allow_html=True)
+        c_kode.markdown(komponen.html_sel_teks(b["store_code"],"sel-baca"), unsafe_allow_html=True)
+        c_distri.markdown(komponen.html_sel_teks(b["distributor"]), unsafe_allow_html=True)
+        c_region_asli.markdown(komponen.html_sel_teks(", ".join(b.get("region_noo") or ()) or "-","sel-baca"), unsafe_allow_html=True)
+        c_brand.markdown(komponen.html_sel_teks(b.get("brand") or "-","sel-baca"), unsafe_allow_html=True)
+        c_nama.markdown(komponen.html_sel_teks(b["nama"],"sel-tebal"), unsafe_allow_html=True)
+        c_alamat.markdown(komponen.html_sel_teks(b["alamat"],"sel-baca"), unsafe_allow_html=True)
+        kota_tampil = b.get("kota") or "-"
+        if b.get("kota_efektif") and b["kota_efektif"] != b.get("kota"):
+            kota_tampil = f'{kota_tampil} → {b["kota_efektif"]} (from address)'
+        c_kota.markdown(komponen.html_sel_teks(kota_tampil,"sel-baca"), unsafe_allow_html=True)
+        # kolom Similarity diberi warna sendiri (sel-sim) supaya beda dari data biasa (abu-abu)
+        for sel, kunci_sim in ((c_sim_nama,"similarity_nama"),(c_sim_distri,"similarity_distri"),
+                               (c_sim_kode,"similarity_kode"),(c_sim_alamat,"similarity_alamat"),
+                               (c_sim_kota,"similarity_kota"),(c_sim_region,"similarity_region")):
+            sel.markdown(komponen.html_sel_teks(b.get(kunci_sim,""),"sel-baca sel-sim"), unsafe_allow_html=True)
+        jenis    = c_jenis.selectbox(LABEL_KOSONG, OPSI_JENIS_SPV, index=None,
+                                     placeholder="Pilih", label_visibility="collapsed", key=kunci_jenis)
+        # Store ID (Validation): kalau Existing -> dropdown "Store ID - Store Name" dari master (per region
+        # distributor baris ini). Yang dipakai/disimpan hanya Store ID-nya (lewat _id_dari_label).
+        if jenis == "Existing" and k not in ss["spv_sid_aktif"]:
+            # belum dimuat: pilihan Store ID lama (kalau ada) dipertahankan, kolom dikunci sementara
+            if kunci_sid in ss:
+                ss[kunci_sid] = ss[kunci_sid]
+            c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed", key=f"spv_sidwait_{k}",
+                             placeholder="Click 'Load Store ID' above", disabled=True)
+            store_id = _id_dari_label(ss.get(kunci_sid))
+        elif jenis == "Existing":
+            try:
+                opsi_sid = _opsi_store_id(b["distributor"], tuple(b.get("region_noo") or ()))
+            except Exception:
+                opsi_sid = ()
+            ss[f"spv_opsi_{k}"] = opsi_sid
+            if opsi_sid:
+                store_id = _id_dari_label(c_sid.selectbox(
+                    LABEL_KOSONG, opsi_sid, index=None, placeholder="Pilih Store ID",
+                    label_visibility="collapsed", key=kunci_sid))
+            else:      # master tidak terbaca / kosong -> tetap bisa ketik manual seperti sebelumnya
+                store_id = c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed",
+                                            key=f"spv_sidtxt_{k}", placeholder="Isi Store ID").strip()
+        else:
+            ss["spv_sid_aktif"].discard(k)             # kembali NOO / belum dipilih -> dropdown dimuat lagi nanti
+            c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed", key=f"spv_sidoff_{k}",
+                             placeholder="Isi jika Existing", disabled=True)
+            store_id = ""
+        ket      = c_ket.text_input(LABEL_KOSONG, label_visibility="collapsed",
+                                    key=kunci_ket, placeholder="Add remark...")
+        b["jenis_outlet"] = jenis
+        b["store_id_validasi"] = store_id
+        b["keterangan"] = ket
+        # warna NOO/Existing baris ini: ikut ter-update di fragment baris yang sama (container tersembunyi lewat CSS)
+        with st.container(key=f"css_spv_{k}"):
+            st.markdown(_css_status_spv([b], ss.spv_tampil_error), unsafe_allow_html=True)
+        if ss.spv_tampil_error:
+            m = _masalah_baris_spv(b)
+            if m["jenis"] or m["store_id"]:
+                e = st.columns(LEBAR_KOLOM_SPV)
+                if m["jenis"]:
+                    e[IDX_JENIS].markdown(komponen.html_pesan_error("Wajib dipilih"), unsafe_allow_html=True)
+                if m["store_id"]:
+                    e[IDX_STORE_ID].markdown(komponen.html_pesan_error("Store ID wajib diisi"), unsafe_allow_html=True)
+
 
 
 @st.fragment   # ubah NOO/Existing, Store ID, Remarks hanya me-render ulang fragment ini, bukan seluruh halaman/app
@@ -1902,6 +1986,8 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
             # MIFTAH EDIT (BARU): Refresh juga menghapus cache master BigQuery supaya data master terbaru terbaca.
             ambil_master_toko.clear(); _master_ternormalisasi.clear(); _indeks_kode_master.clear()
             ss.sim_tanda = None; ss.sim_hasil = {}
+            try: _shared.muat_distributor_dari_sheet.clear()     # Refresh juga memuat ulang daftar distributor dari sheet
+            except Exception: pass
             ss.pesan_toast = "Data diperbarui"
             st.rerun()
 
@@ -1971,22 +2057,22 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
           # Tahap 1: pilih NOO / Existing untuk semua baris (ringan, dropdown Store ID belum dimuat).
           # Tahap 2: tombol ini memuat dropdown Store ID untuk baris Existing sekaligus (satu kali muat, bukan tiap pilihan).
           sid_aktif = ss.setdefault("spv_sid_aktif", set())
-          belum_dimuat = [_kid(b) for b in baris_halaman
-                          if ss.get(f"spv_jenis_{_kid(b)}") == "Existing" and _kid(b) not in sid_aktif]
-          if belum_dimuat:
-              st.button(f":material/manage_search: Load Store ID dropdowns ({len(belum_dimuat)} Existing)",
-                        key="spv_muat_sid", type="primary", on_click=lambda ks=tuple(belum_dimuat): sid_aktif.update(ks))
-          # tombol bulk: hanya muncul kalau ada baris Existing yang punya kode di Similarity & Store ID masih kosong
-          siap_isi = [(_kid(b), str(b.get("similarity_kode", "")).strip()) for b in baris_tampil
-                      if ss.get(f"spv_jenis_{_kid(b)}") == "Existing"
-                      and str(b.get("similarity_kode", "")).strip()
-                      and not str(ss.get(f"spv_sid_{_kid(b)}", "") or "").strip()
-                      and any(_id_dari_label(o).upper() == str(b["similarity_kode"]).strip().upper()
-                              for o in ss.get(f"spv_opsi_{_kid(b)}", ()))]
-          if siap_isi:
-              st.button(f":material/auto_fix_high: Auto-fill Store ID from Similarity ({len(siap_isi)})",
-                        key="spv_isi_otomatis", on_click=_isi_store_id_otomatis, args=(siap_isi,))
+          # Dropdown di tiap baris hanya me-render ulang barisnya sendiri, jadi tombol di bawah SELALU tampil dan
+          # menghitung barisnya saat diklik (bukan saat halaman digambar).
+          kunci_halaman = tuple(_kid(b) for b in baris_halaman)
+          kandidat_isi = tuple((_kid(b), str(b.get("similarity_kode", "")).strip(), b["distributor"],
+                                tuple(b.get("region_noo") or ())) for b in baris_halaman)
+          def _muat_sid_halaman(kunci=kunci_halaman):
+              sid_aktif.update(k for k in kunci if ss.get(f"spv_jenis_{k}") == "Existing")
           with st.container(key="tabel_spv_scroll"):
+            # Tombol aksi tepat di atas kolomnya: Auto-fill di atas "NOO / Existing", Load di atas "Store ID (Validation)".
+            aksi = st.columns(LEBAR_KOLOM_SPV)
+            aksi[IDX_JENIS].button(":material/auto_fix_high: Auto-fill", key="spv_isi_otomatis",
+                                   on_click=_isi_store_id_otomatis, args=(kandidat_isi,), width="stretch",
+                                   help="Isi Store ID otomatis dari rekomendasi Similarity (Code) untuk baris Existing.")
+            aksi[IDX_STORE_ID].button(":material/manage_search: Load Store ID", key="spv_muat_sid", type="primary",
+                                      width="stretch", on_click=_muat_sid_halaman,
+                                      help="Muat dropdown Store ID untuk baris Existing.")
             kepala = st.columns(LEBAR_KOLOM_SPV)
             for kolom, (teks, wajib) in zip(kepala,[
                 ("No.",False),("Customer Store Code",False),("Distributor",False),("Region",False),("Brand",False),
@@ -1997,71 +2083,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
                                unsafe_allow_html=True)
 
             for b in baris_halaman:
-                k = _kid(b)
-                kunci_jenis, kunci_sid, kunci_ket = f"spv_jenis_{k}",f"spv_sid_{k}",f"spv_ket_{k}"
-                ss.setdefault(kunci_jenis, b["jenis_outlet"])
-                ss.setdefault(kunci_ket, b["keterangan"])
-                with st.container(key=f"baris_spv_{k}"):
-                    c_no,c_kode,c_distri,c_region_asli,c_brand,c_nama,c_alamat,c_kota,c_sim_nama,c_sim_distri,c_sim_kode,c_sim_alamat,c_sim_kota,c_sim_region,c_jenis,c_sid,c_ket = \
-                        st.columns(LEBAR_KOLOM_SPV)
-                    c_no.markdown(komponen.html_sel_teks(b["no"]), unsafe_allow_html=True)
-                    c_kode.markdown(komponen.html_sel_teks(b["store_code"],"sel-baca"), unsafe_allow_html=True)
-                    c_distri.markdown(komponen.html_sel_teks(b["distributor"]), unsafe_allow_html=True)
-                    c_region_asli.markdown(komponen.html_sel_teks(", ".join(b.get("region_noo") or ()) or "-","sel-baca"), unsafe_allow_html=True)
-                    c_brand.markdown(komponen.html_sel_teks(b.get("brand") or "-","sel-baca"), unsafe_allow_html=True)
-                    c_nama.markdown(komponen.html_sel_teks(b["nama"],"sel-tebal"), unsafe_allow_html=True)
-                    c_alamat.markdown(komponen.html_sel_teks(b["alamat"],"sel-baca"), unsafe_allow_html=True)
-                    kota_tampil = b.get("kota") or "-"
-                    if b.get("kota_efektif") and b["kota_efektif"] != b.get("kota"):
-                        kota_tampil = f'{kota_tampil} → {b["kota_efektif"]} (from address)'
-                    c_kota.markdown(komponen.html_sel_teks(kota_tampil,"sel-baca"), unsafe_allow_html=True)
-                    # kolom Similarity diberi warna sendiri (sel-sim) supaya beda dari data biasa (abu-abu)
-                    for sel, kunci_sim in ((c_sim_nama,"similarity_nama"),(c_sim_distri,"similarity_distri"),
-                                           (c_sim_kode,"similarity_kode"),(c_sim_alamat,"similarity_alamat"),
-                                           (c_sim_kota,"similarity_kota"),(c_sim_region,"similarity_region")):
-                        sel.markdown(komponen.html_sel_teks(b.get(kunci_sim,""),"sel-baca sel-sim"), unsafe_allow_html=True)
-                    jenis    = c_jenis.selectbox(LABEL_KOSONG, OPSI_JENIS_SPV, index=None,
-                                                 placeholder="Pilih", label_visibility="collapsed", key=kunci_jenis)
-                    # Store ID (Validation): kalau Existing -> dropdown "Store ID - Store Name" dari master (per region
-                    # distributor baris ini). Yang dipakai/disimpan hanya Store ID-nya (lewat _id_dari_label).
-                    if jenis == "Existing" and k not in ss["spv_sid_aktif"]:
-                        # belum dimuat: pilihan Store ID lama (kalau ada) dipertahankan, kolom dikunci sementara
-                        if kunci_sid in ss:
-                            ss[kunci_sid] = ss[kunci_sid]
-                        c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed", key=f"spv_sidwait_{k}",
-                                         placeholder="Click 'Load Store ID' above", disabled=True)
-                        store_id = _id_dari_label(ss.get(kunci_sid))
-                    elif jenis == "Existing":
-                        try:
-                            opsi_sid = _opsi_store_id(b["distributor"], tuple(b.get("region_noo") or ()))
-                        except Exception:
-                            opsi_sid = ()
-                        ss[f"spv_opsi_{k}"] = opsi_sid
-                        if opsi_sid:
-                            store_id = _id_dari_label(c_sid.selectbox(
-                                LABEL_KOSONG, opsi_sid, index=None, placeholder="Pilih Store ID",
-                                label_visibility="collapsed", key=kunci_sid))
-                        else:      # master tidak terbaca / kosong -> tetap bisa ketik manual seperti sebelumnya
-                            store_id = c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed",
-                                                        key=f"spv_sidtxt_{k}", placeholder="Isi Store ID").strip()
-                    else:
-                        ss["spv_sid_aktif"].discard(k)             # kembali NOO / belum dipilih -> dropdown dimuat lagi nanti
-                        c_sid.text_input(LABEL_KOSONG, label_visibility="collapsed", key=f"spv_sidoff_{k}",
-                                         placeholder="Isi jika Existing", disabled=True)
-                        store_id = ""
-                    ket      = c_ket.text_input(LABEL_KOSONG, label_visibility="collapsed",
-                                                key=kunci_ket, placeholder="Add remark...")
-                    b["jenis_outlet"] = jenis
-                    b["store_id_validasi"] = store_id
-                    b["keterangan"] = ket
-                    if ss.spv_tampil_error:
-                        m = _masalah_baris_spv(b)
-                        if m["jenis"] or m["store_id"]:
-                            e = st.columns(LEBAR_KOLOM_SPV)
-                            if m["jenis"]:
-                                e[IDX_JENIS].markdown(komponen.html_pesan_error("Wajib dipilih"), unsafe_allow_html=True)
-                            if m["store_id"]:
-                                e[IDX_STORE_ID].markdown(komponen.html_pesan_error("Store ID wajib diisi"), unsafe_allow_html=True)
+                _baris_spv(b)
 
             f_info, f_prev, f_hal, f_next = st.columns([8, 1.2, 1.2, 1.2], gap="xxsmall", vertical_alignment="center")
             f_info.markdown(f'<div class="teks-showing">Showing {_awal + 1} – {_awal + len(baris_halaman)} of {len(baris_tampil)}</div>',
@@ -2081,7 +2103,7 @@ def halaman_konfirmasi_spv(judul: str = "SPV Confirmation", kembali_ke: str = "p
     n_lengkap  = sum(not any(_masalah_baris_spv(b).values()) for b in semua)
     tempat_ringkasan.markdown(
         komponen.html_ringkasan_spv(total,n_lengkap,n_noo,n_existing,n_belum,n_kurang_id)
-        + _css_status_spv(baris_halaman, ss.spv_tampil_error),
+        + _css_status_spv(baris_halaman, ss.spv_tampil_error),   # cadangan; aturan per baris di atas yang utama
         unsafe_allow_html=True)
 
     n_bermasalah = sum(any(_masalah_baris_spv(b).values()) for b in baris_tampil)
