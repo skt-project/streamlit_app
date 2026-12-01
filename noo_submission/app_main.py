@@ -775,6 +775,9 @@ def tab_noo():
         return
 
     tanda = (status, distributor, brand, region_nilai, tuple(rentang), tuple(ekstra.values()), ss.halaman_data, ukuran, ss.versi_impor)
+    # snapshot lama yang barisnya sudah tidak ada di df_toko (data dimuat ulang / baris dihapus di sesi lain) -> bangun ulang
+    if ss.snapshot is not None and not ss.snapshot.index.isin(ss.df_toko.index).all():
+        ss.snapshot = None
     if ss.tanda_tangan != tanda or ss.snapshot is None:
         ss.snapshot        = hasil_filter.iloc[mulai:akhir][KOLOM_TAMPIL].copy()
         ss.snapshot["Pilih"] = False
@@ -849,7 +852,7 @@ def tab_noo():
     # NONAKTIF secara default. Aktif HANYA jika semua baris yang dicentang, menurut data yang DIBACA ULANG dari Supabase
     # (bukan session_state), sudah berstatus Generate ID DAN sudah punya Store ID. Artinya: sudah ter-generate + sudah tersimpan.
     # Klik -> hanya status yang berubah (Store ID tidak disentuh), langsung disimpan ke Supabase, lalu tabel di-refresh.
-    pilih_idx = hasil_edit.index[hasil_edit["Pilih"] == True].tolist()
+    pilih_idx = [i for i in hasil_edit.index[hasil_edit["Pilih"] == True].tolist() if i in ss.df_toko.index]
     pasangan_pilih = tuple((str(ss.df_toko.loc[i, "Customer Store Code"]).strip(),
                             str(ss.df_toko.loc[i, "Customer Store Name"]).strip()) for i in pilih_idx)
     _STATUS_BOLEH_DMS = (STATUS_VALID, "Existing")          # status asal yang boleh ke DMS Done / DMS & Basis Done
@@ -1305,12 +1308,14 @@ def _sku_sinkron_grid():
 
 def _sku_pilih_semua():
     ss = st.session_state
-    ss.sku_pilih = set(ss.sku_view_keys) if ss.sku_select_all else set()
-    ss.sku_ver += 1
+    # .get: kalau halaman lama masih terbuka setelah app di-restart / di-deploy ulang, state sesi baru belum punya
+    # sku_view_keys (baru terisi saat tabel digambar) -> jangan KeyError, cukup tidak memilih apa pun
+    ss.sku_pilih = set(ss.get("sku_view_keys") or ()) if ss.get("sku_select_all") else set()
+    ss["sku_ver"] = ss.get("sku_ver", 0) + 1
 
 def _sku_mark_done():
     ss = st.session_state
-    for k in ss.sku_pilih & set(ss.sku_view_keys):
+    for k in ss.get("sku_pilih", set()) & set(ss.get("sku_view_keys") or ()):
         if ss.sku_asli.get(k) == "Done":
             ss.sku_pending.pop(k, None)
         else:
