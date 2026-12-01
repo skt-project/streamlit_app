@@ -1051,7 +1051,10 @@ def tab_noo():
             if gagal_prefix:
                 distri_gagal = sorted({str(df.loc[i,"Distributor"]) or "(empty)" for i in gagal_prefix})
                 pesan += f" | {len(gagal_prefix)} failed (prefix not found: {', '.join(distri_gagal)})"
-            ss.tanda_tangan = None; ss.snapshot = None
+            # Snapshot TIDAK dibuang: baris tetap tampil (walau tidak lagi cocok filter) sampai Save changes.
+            ss.snapshot = ss.df_toko.loc[ss.snapshot.index, KOLOM_TAMPIL].copy()
+            ss.snapshot["Pilih"] = False
+            ss.kunci_editor += 1
             ss.terakhir_update = waktu_sekarang()
             ss.pesan_toast = pesan
             st.rerun()
