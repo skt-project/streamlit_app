@@ -3375,8 +3375,9 @@ def halaman_pengaturan():
 
     label_pw = ":material/key: Reset password" + _bulatan(len(antrian_reset))
     label_su = ":material/how_to_reg: Sign-up approval" + _bulatan(len(antrian_su))
-    tab_add, tab_del, tab_pw, tab_su, tab_riw = st.tabs([":material/person_add: Add user", ":material/delete: Delete user",
-                                                         label_pw, label_su, ":material/history: Clear history"])
+    tab_add, tab_del, tab_pw, tab_su, tab_em, tab_riw = st.tabs([":material/person_add: Add user", ":material/delete: Delete user",
+                                                         label_pw, label_su, ":material/alternate_email: Shared emails",
+                                                         ":material/history: Clear history"])
 
     # ── Tambah user ──
     with tab_add:
@@ -3568,6 +3569,53 @@ div[class*="st-key-rq_ok_"] button[data-testid="stBaseButton-primary"]:hover,[cl
                         ss["_su_sukses"] = f"Approved. {q['username']} ({q.get('email')}) can now log in."
                         st.rerun()
                     st.error(f"Failed: {_err_su or 'check Supabase RLS policy on account_requests / users'}")
+
+    # ── Email boleh dipakai lebih dari 1 akun, per kode distributor ──
+    with tab_em:
+        from login_page import email_ganda_daftar, email_ganda_izinkan, email_ganda_cabut
+        st.markdown("**Allow an email to be used by more than one account**")
+        st.caption("Normally an email can only be registered once. Add an email here and choose the distributor codes it may "
+                   "also be used for. During sign-up the user sees a notice that the email is shared before the account is created.")
+        try:
+            _peta_kode = {k: f"{k} · {v.get('distributor', '')}" for k, v in sorted(_shared.muat_distri_code_map().items())}
+        except Exception as e:
+            _peta_kode = {}
+            st.error(f"Failed to load distributor list: {e}")
+        with st.form("form_email_ganda", clear_on_submit=True):
+            em_baru = st.text_input("Email", placeholder="name@example.com")
+            kode_baru = st.multiselect("Allowed for distributor", list(_peta_kode), format_func=lambda k: _peta_kode.get(k, k))
+            ok_em = st.form_submit_button("Allow", type="primary")
+        if ok_em:
+            em_baru = (em_baru or "").strip().lower()
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", em_baru):
+                st.error("Enter a valid email.")
+            elif not kode_baru:
+                st.error("Choose at least one distributor.")
+            else:
+                err_em = email_ganda_izinkan(em_baru, kode_baru, me.get("username", ""))
+                if err_em:
+                    st.error(f"Failed to save: {err_em}")
+                else:
+                    catat_riwayat("Allow shared email", f"{em_baru}: {', '.join(kode_baru)}")
+                    st.success(f"{em_baru} can now also be used for {', '.join(kode_baru)}.")
+        st.divider()
+        try:
+            izin = email_ganda_daftar()
+        except Exception as e:
+            izin = []
+            st.error(f"Failed to load list: {e}")
+        if not izin:
+            st.info("No shared emails yet.")
+        for x in izin:
+            c1, c2 = st.columns([5, 1])
+            c1.markdown(f"**{x.get('email')}** → `{str(x.get('username') or '').upper()}` "
+                        f"<span style='color:#888;font-size:12px'>by {x.get('decided_by') or '-'}</span>", unsafe_allow_html=True)
+            if c2.button("Revoke", key=f"em_cabut_{x['id']}"):
+                if email_ganda_cabut(x["id"], me.get("username", "")):
+                    catat_riwayat("Revoke shared email", f"{x.get('email')}: {x.get('username')}")
+                    st.rerun()
+                else:
+                    st.error(ss.get("err_tagging", "Failed to revoke."))
 
     # ── Bersihkan riwayat (tabel riwayat_noo) ──
     with tab_riw:

@@ -104,6 +104,52 @@ def signup_daftar_pending() -> list:
                      "status": f"eq.{STATUS_PENDING}", "order": "created_at.asc"})
 
 
+# ---- Email boleh dipakai lebih dari 1 akun (diizinkan BD Support per kode distributor) ----
+# Disimpan di tabel account_requests (tanpa ubah skema) sebagai baris type=email_multi: email + username (= kode distributor).
+# status approved = diizinkan, revoked = dicabut (tabel ini tidak punya policy DELETE, jadi dicabut lewat status).
+TIPE_EMAIL_GANDA, STATUS_IZIN, STATUS_CABUT = "email_multi", "approved", "revoked"
+
+
+def email_ganda_daftar() -> list:
+    return _get_req({"select": "id,username,email,decided_by,created_at", "type": f"eq.{TIPE_EMAIL_GANDA}",
+                     "status": f"eq.{STATUS_IZIN}", "order": "created_at.desc"})
+
+
+def email_ganda_boleh(email: str, kode: str) -> bool:
+    """True kalau BD Support mengizinkan email ini dipakai lagi untuk kode distributor ini."""
+    email, kode = str(email).strip().lower(), str(kode).strip().lower()
+    if not email or not kode:
+        return False
+    return bool(_get_req({"select": "id", "type": f"eq.{TIPE_EMAIL_GANDA}", "status": f"eq.{STATUS_IZIN}",
+                          "email": f"eq.{email}", "username": f"eq.{kode}", "limit": 1}))
+
+
+def email_ganda_izinkan(email: str, kode_list, oleh: str = "") -> str:
+    """Izinkan email untuk beberapa kode. Mengembalikan pesan error ('' = sukses)."""
+    email = str(email).strip().lower()
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for kode in kode_list:
+        kode = str(kode).strip().lower()
+        if email_ganda_boleh(email, kode):
+            continue
+        hasil = sb_insert(TABLE_REQ, {"type": TIPE_EMAIL_GANDA, "username": kode, "email": email, "status": STATUS_IZIN,
+                                      "decided_by": oleh, "decided_at": now, "created_at": now})
+        if not hasil or (isinstance(hasil, dict) and "_error" in hasil):
+            return hasil.get("_error") if isinstance(hasil, dict) else f"Insert failed: {hasil!r}"
+    return ""
+
+
+def email_ganda_cabut(row_id, oleh: str = "") -> bool:
+    from shared import sb_update
+    return sb_update(TABLE_REQ, row_id, {"status": STATUS_CABUT, "decided_by": oleh,
+                                         "decided_at": datetime.datetime.now(datetime.timezone.utc).isoformat()})
+
+
+def _email_sudah_dipakai(email: str) -> bool:
+    return bool(_cari_user(email=email) or _get_req({"select": "id", "type": f"eq.{TIPE_SIGNUP}", "email": f"eq.{email}",
+                                                      "status": f"eq.{STATUS_PENDING}", "limit": 1}))
+
+
 def gabung_alasan(pilihan: str, catatan: str = "") -> str:
     """Alasan reject yang disimpan: 'Others' ditulis 'Others: <catatan>'."""
     catatan = (catatan or "").strip()
@@ -509,9 +555,9 @@ def do_signup(username, email, password, tagging=None, spv=False) -> str:
             status = STATUS_PENDING
     elif _cari_user(username=username):                  # akun yang dibuat admin / RSA / BD: username tetap unik
         raise ValueError("Username sudah dipakai.")
-    if _cari_user(email=email) or _get_req({"select": "id", "type": f"eq.{TIPE_SIGNUP}", "email": f"eq.{email}",
-                                            "status": f"eq.{STATUS_PENDING}", "limit": 1}):
-        raise ValueError("Email sudah terdaftar.")
+    if _email_sudah_dipakai(email) and not email_ganda_boleh(email, username):
+        raise ValueError("Email sudah terdaftar. Email yang sama hanya bisa dipakai lagi untuk kode distributor yang "
+                         "diizinkan BD Support: hubungi BD Support lewat Help & Support.")
     hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     if status == STATUS_PENDING:                         # akun ke-2: simpan sebagai permintaan, BUKAN di tabel users
@@ -553,6 +599,10 @@ def signup_dialog():
         else:
             try:
                 tag = validasi_username(username, izinkan_testing=True)
+                u_k, e_k = username.strip().lower(), email.strip().lower()
+                if ss.get("_email_ganda_ok") != (u_k, e_k) and _email_sudah_dipakai(e_k) and email_ganda_boleh(e_k, u_k):
+                    ss["_email_ganda_tanya"] = (u_k, e_k)       # email sudah dipakai tapi diizinkan BD Support -> tampilkan concern dulu
+                    st.rerun(scope="fragment")
                 n = jumlah_akun_kode(username) if tag == TAGGING_ADMIN_DISTRI else 0
                 if n >= MAKS_AKUN_PER_KODE:
                     st.error(f"Kode {username.strip().upper()} sudah mencapai batas maksimal {MAKS_AKUN_PER_KODE} akun.")
@@ -562,6 +612,19 @@ def signup_dialog():
                     _selesai(do_signup(username, email, pw))
             except Exception as e:
                 st.error(f"Gagal daftar: {e}")
+
+    # concern: email ini sudah dipakai akun lain, tapi BD Support mengizinkannya untuk kode ini
+    if ss.get("_email_ganda_tanya") and ss["_email_ganda_tanya"] == (username.strip().lower(), email.strip().lower()):
+        st.warning(f"**Perhatian:** email **{email.strip()}** sudah dipakai akun lain. BD Support mengizinkan email ini "
+                   f"dipakai lagi untuk kode **{username.strip().upper()}**. Pastikan email ini benar milikmu: notifikasi "
+                   "dan reset password untuk semua akun dengan email ini akan masuk ke email yang sama.")
+        c_ok, c_batal = st.columns(2)
+        if c_ok.button("Saya mengerti, lanjutkan", type="primary", width="stretch", key="em_ganda_ok"):
+            ss["_email_ganda_ok"] = ss.pop("_email_ganda_tanya")
+            st.info("Klik **Create Account →** sekali lagi untuk melanjutkan.")
+        if c_batal.button("Batal", width="stretch", key="em_ganda_batal"):
+            ss.pop("_email_ganda_tanya", None)
+            st.rerun(scope="fragment")
 
     # kode sudah terdaftar 1 akun: hanya SPV yang boleh menambah akun ke-2 (menunggu persetujuan admin)
     if ss.get("_spv_tanya") and ss["_spv_tanya"] == username.strip().lower():
