@@ -1558,7 +1558,7 @@ def halaman_pengajuan_noo():
                         set_keterangan_noo("warning","Data sudah pernah di-submit.")
                     else:
                         with st.spinner("Memeriksa duplikat..."):
-                            dup_idx, gagal, duplikat = cari_duplikat_noo_per_brand(df_bulk)
+                            dup_idx, gagal, duplikat, ada_master = cari_duplikat_noo_per_brand(df_bulk)
                         if gagal:
                             set_keterangan_noo("error","Submit dibatalkan — gagal memeriksa: " + ", ".join(sorted(gagal)))
                         else:
@@ -1570,10 +1570,11 @@ def halaman_pengajuan_noo():
                             else:
                                 with st.spinner("Mengirim..."):
                                     wkt = datetime.datetime.now(ZONA_WAKTU).isoformat(timespec="seconds")
-                                    result = sb_insert(TABLE_SUBMIT_NOO, [noo_row_ke_supabase(b,wkt) for _,b in data_bersih.iterrows()])
+                                    result = sb_insert(TABLE_SUBMIT_NOO, [noo_row_ke_supabase(b,wkt,*ada_master.get(i,("",""))) for i,b in data_bersih.iterrows()])
                                 if isinstance(result,dict) and "_error" in result:
                                     set_keterangan_noo("error",f"Gagal: {result['_error']}")
                                 else:
+                                    info_master = info_kode_di_master(data_bersih, ada_master)
                                     ss.noo_batch_terkirim = tanda_batch
                                     ambil_raw_noo.clear()
                                     sisa =set(data_dilewati["Customer Store Code"].astype(str).str.strip())
@@ -1583,11 +1584,11 @@ def halaman_pengajuan_noo():
                                                   f"{len(data_bersih)} rows (skipped: {len(data_dilewati)})",
                                                   distributor=_distri_dari_noo(data_bersih))
                                     if data_dilewati.empty:
-                                        set_keterangan_noo("success",f"Berhasil di-submit — {len(data_bersih)} baris")
+                                        set_keterangan_noo("success",f"Berhasil di-submit — {len(data_bersih)} baris{info_master}")
                                     else:
                                         kode_skip = ", ".join(sorted(data_dilewati["Customer Store Code"].astype(str)))
                                         set_keterangan_noo("warning",
-                                                           f"Terkirim {len(data_bersih)} baris. Dilewati: {kode_skip}")
+                                                           f"Terkirim {len(data_bersih)} baris. Dilewati: {kode_skip}{info_master}")
                                     minta_feedback()
                                     st.rerun()
             tampilkan_keterangan_noo(); _tampilkan_err_sheet()
@@ -1706,7 +1707,7 @@ def halaman_pengajuan_noo():
             set_keterangan_noo("warning","Sudah pernah di-submit. Ubah datanya atau upload file baru.")
         else:
             with st.spinner("Memeriksa duplikat..."):
-                dup_idx, gagal, duplikat = cari_duplikat_noo_per_brand(data_noo)
+                dup_idx, gagal, duplikat, ada_master = cari_duplikat_noo_per_brand(data_noo)
             if gagal:
                 set_keterangan_noo("error","Dibatalkan — gagal memverifikasi: " + ", ".join(sorted(gagal)))
             else:
@@ -1718,19 +1719,20 @@ def halaman_pengajuan_noo():
                 else:
                     with st.spinner("Mengirim..."):
                         wkt    = datetime.datetime.now(ZONA_WAKTU).isoformat(timespec="seconds")
-                        result = sb_insert(TABLE_SUBMIT_NOO, [noo_row_ke_supabase(b,wkt) for _,b in data_bersih.iterrows()])
+                        result = sb_insert(TABLE_SUBMIT_NOO, [noo_row_ke_supabase(b,wkt,*ada_master.get(i,("",""))) for i,b in data_bersih.iterrows()])
                     if isinstance(result,dict) and "_error" in result:
                         set_keterangan_noo("error",f"Gagal: {result['_error']}")
                     else:
+                        info_master = info_kode_di_master(data_bersih, ada_master)
                         ss.noo_batch_terkirim = tanda_batch
                         ambil_raw_noo.clear()
                         catat_riwayat("Submit NOO", f"{len(data_bersih)} rows (skipped: {len(data_dilewati)})",
                                       distributor=_distri_dari_noo(data_bersih))
                         if data_dilewati.empty:
-                            set_keterangan_noo("success",f"NOO berhasil di-submit — {len(data_bersih)} baris")
+                            set_keterangan_noo("success",f"NOO berhasil di-submit — {len(data_bersih)} baris{info_master}")
                         else:
                             kode_skip = ", ".join(sorted(data_dilewati["Customer Store Code"].astype(str)))
-                            set_keterangan_noo("warning",f"Terkirim {len(data_bersih)} baris. Dilewati: {kode_skip}")
+                            set_keterangan_noo("warning",f"Terkirim {len(data_bersih)} baris. Dilewati: {kode_skip}{info_master}")
                         minta_feedback()
                         st.rerun()
     tampilkan_keterangan_noo(); _tampilkan_err_sheet()
@@ -2435,31 +2437,63 @@ def cari_duplikat_noo_per_brand(df: pd.DataFrame):
     berbeda bukan duplikat. Return (set indeks baris duplikat, set kode gagal dicek, daftar label untuk pesan)."""
     kode = df["Customer Store Code"].astype(str).str.strip()
     brand = df["Customer Code"].astype(str).str.strip().str[:2]
-    dup_idx, gagal = set(), set()
+    dup_idx, gagal, dup_sb = set(), set(), set()
+    id_sb = {}          # {indeks baris: Store ID yang sudah tersimpan di Supabase (brand sama)}
     # 1) Supabase INPUT_NOO: kode sama DAN brand sama
     for kd in sorted({k for k in kode if k}):
         try:
             r = requests.get(f"{_shared.SUPABASE_URL}/rest/v1/{TABLE_SUBMIT_NOO}",
                              headers={**_shared._SB_HEADERS, "Prefer": ""},
-                             params={"select": '"Customer Store Code","Customer Code"',
+                             params={"select": '"Customer Store Code","Customer Code","Store ID"',
                                      "Customer Store Code": f"ilike.{kd}", "limit": 100}, timeout=10)
             if not r.ok:
                 gagal.add(kd); continue
-            brand_ada = {str(x.get("Customer Code") or "").strip()[:2] for x in r.json()}
+            baris_sb = r.json()
         except Exception:
             gagal.add(kd); continue
+        _brand_x = lambda x: str(x.get("Customer Code") or "").strip()[:2]
         for i in df.index[kode == kd]:
-            if brand[i] in brand_ada or "" in brand_ada:      # data lama tanpa Customer Code dianggap bentrok
-                dup_idx.add(i)
-    # 2) Master BigQuery: kolom kode yang dicek (dst_id_g2g) hanya milik brand G2G -> hanya baris G2G yang dibandingkan
-    baris_g2g = [i for i in df.index if brand[i] == "12"]
-    if baris_g2g:
-        dup_bq, g_bq = bq_cari_duplikat_kode([kode[i] for i in baris_g2g])
+            # Baris relevan: brand yang sama (data lama tanpa Customer Code dianggap bentrok). Untuk NXP/BB (17) record G2G (12)
+            # dengan kode yang sama juga relevan: itu toko yang sama, dan Store ID-nya dipakai sebagai Store ID Existing.
+            boleh = ("12", "17", "") if brand[i] == "17" else (brand[i], "")
+            relevan = [x for x in baris_sb if _brand_x(x) in boleh]
+            if relevan:
+                dup_sb.add(i)
+                for x in sorted(relevan, key=lambda x: _brand_x(x) != "12"):      # record G2G didahulukan
+                    sid = str(x.get("Store ID") or "").strip()
+                    if sid and sid != "-":                                        # yang kosong / "-" (belum digenerate) dilewati
+                        id_sb[i] = sid; break
+    # 2) Master basis BigQuery, kolom referensi G2G ID (reference_id_g2g), untuk SEMUA brand (G2G dan NXP/BB).
+    dup_master, id_master = set(), {}
+    semua_kode = [kode[i] for i in df.index if kode[i]]
+    if semua_kode:
+        peta_master, g_bq = _shared.bq_cari_id_master(semua_kode)       # {KODE: cust_id}
         gagal |= g_bq
-        dup_up = {d.upper() for d in dup_bq}
-        dup_idx |= {i for i in baris_g2g if kode[i].upper() in dup_up}
+        dup_master = {i for i in df.index if kode[i].upper() in peta_master}
+        id_master = {i: peta_master[kode[i].upper()] for i in dup_master}
+    # Aturan: duplikat (di Supabase ATAU master basis) pada brand NXP/BB (17) TETAP dikirim, tapi sebagai Existing + Remark
+    # (ada_master). Brand lain (G2G dll) yang duplikat DITOLAK (dup_idx).
+    semua_dup = dup_sb | dup_master
+    # ada_master = {indeks baris: (teks Remark, Store ID)}. Ada di master basis -> remark master + cust_id master;
+    # hanya ada di Supabase -> remark INPUT_NOO + Store ID yang sudah tersimpan di Supabase (kalau ada).
+    ada_master = {}
+    for i in semua_dup:
+        if brand[i] != "17":
+            continue
+        remark_i = _shared.REMARK_DI_MASTER if i in dup_master else _shared.REMARK_DI_INPUT_NOO
+        sid_i = (id_master.get(i) or id_sb.get(i, "")) if i in dup_master else id_sb.get(i, "")
+        if not sid_i:      # Existing harus punya Store ID: belum ada (record G2G-nya belum digenerate) -> beri catatan untuk BD
+            remark_i += " | generate id first"
+        ada_master[i] = (remark_i, sid_i)
+    dup_idx = semua_dup - set(ada_master)
     label = sorted({f"{kode[i]} ({'G2G' if brand[i] == '12' else 'NXP/BB' if brand[i] == '17' else brand[i]})" for i in dup_idx})
-    return dup_idx, gagal, label
+    return dup_idx, gagal, label, ada_master
+
+
+def info_kode_di_master(data_bersih: pd.DataFrame, ada_master: set) -> str:
+    """Tambahan teks notifikasi untuk baris yang kodenya sudah ada di master basis (terkirim sebagai Existing)."""
+    kode = sorted(set(data_bersih.loc[data_bersih.index.isin(list(ada_master)), "Customer Store Code"].astype(str).str.strip()))
+    return f" | Code already in master (submitted as Existing): {', '.join(kode)}" if kode else ""
 
 def nama_pengguna(user: dict) -> str:
     uname = str(user.get("username", "")).strip()

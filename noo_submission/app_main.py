@@ -618,7 +618,13 @@ def template_csv() -> bytes:
 def terapkan_filter(df, status, distributor="All distributors", rentang=None, brand="All brands", region="All regions", ekstra=None):
     m = pd.Series(True, index=df.index)
     for kol, nilai in (ekstra or {}).items():        # filter tambahan (Customer Code, City, Store Type): cocok persis; None = tidak dipakai
-        if nilai and kol in df.columns:
+        if not nilai:
+            continue
+        if kol.startswith("~"):                      # awalan "~" = pencarian teks (mengandung, tanpa peduli huruf besar/kecil)
+            kol = kol[1:]
+            if kol in df.columns:
+                m &= df[kol].fillna("").astype(str).str.contains(str(nilai).strip(), case=False, regex=False)
+        elif kol in df.columns:
             m &= df[kol].fillna("").astype(str).str.strip() == nilai
     if region != "All regions" and "Distributor" in df.columns:        # Region = kolom J sheet Distributor Mapping
         _r = {v: _shared.region_grup(v) for v in df["Distributor"].astype(str).unique()}
@@ -680,6 +686,7 @@ def tab_noo():
     if ss.pop("reset_filter", False):
         ss.f_status = "All statuses"; ss.f_distri = "All distributors"; ss.f_brand = "All brands"; ss.f_region = "All regions"
         ss.f_cc = "All customer codes"; ss.f_city = "All cities"; ss.f_tipe = "All store types"
+        ss.f_remark = ss.f_sid = ss.f_sname = ss.f_ref = ""
         ss.pop("f_tgl_awal",None); ss.pop("f_tgl_akhir",None)
 
     opsi_jenis  = sorted((set(JENIS_TOKO_DEFAULT) | set(ss.df_toko["Store Type"].dropna().astype(str))) - {""})
@@ -694,7 +701,8 @@ def tab_noo():
     for _k, _key, _nilai in (("region", "f_region", "All regions"), ("distri", "f_distri", "All distributors"),
                              ("brand", "f_brand", "All brands"), ("status", "f_status", "All statuses"),
                              ("cc", "f_cc", "All customer codes"), ("city", "f_city", "All cities"),
-                             ("tipe", "f_tipe", "All store types")):
+                             ("tipe", "f_tipe", "All store types"), ("remark", "f_remark", ""), ("sid", "f_sid", ""),
+                             ("sname", "f_sname", ""), ("ref", "f_ref", "")):
         if not vis.get(_k):
             ss[_key] = _nilai
     if not vis.get("dari"):
@@ -722,6 +730,11 @@ def tab_noo():
         "cc":     lambda c: c.selectbox("Customer Code", opsi_cc, key="f_cc", on_change=reset_halaman_data),
         "city":   lambda c: c.selectbox("City", opsi_city, key="f_city", on_change=reset_halaman_data),
         "tipe":   lambda c: c.selectbox("Store Type", opsi_tipe, key="f_tipe", on_change=reset_halaman_data),
+        # filter teks (mengandung, tanpa peduli huruf besar/kecil); tekan Enter untuk menerapkan
+        "remark": lambda c: c.text_input("Remark", key="f_remark", placeholder="Search remark...", on_change=reset_halaman_data),
+        "sid":    lambda c: c.text_input("Store ID", key="f_sid", placeholder="Search Store ID...", on_change=reset_halaman_data),
+        "sname":  lambda c: c.text_input("Store Name", key="f_sname", placeholder="Search store name...", on_change=reset_halaman_data),
+        "ref":    lambda c: c.text_input("Reference ID", key="f_ref", placeholder="Customer Store Code...", on_change=reset_halaman_data),
     }
     _tampil = [k for k, _ in NOO_FILTER_DAFTAR if vis.get(k)]
     _baris = [_tampil[i:i + 6] for i in range(0, len(_tampil), 6)] or [[]]
@@ -743,7 +756,11 @@ def tab_noo():
                                                 ss.get("f_brand", "All brands"), ss.get("f_status", "All statuses"))
     ekstra = {"Customer Code":  None if ss.get("f_cc", "All customer codes") == "All customer codes" else ss.f_cc,
               "City":           None if ss.get("f_city", "All cities") == "All cities" else ss.f_city,
-              "Store Type":     None if ss.get("f_tipe", "All store types") == "All store types" else ss.f_tipe}
+              "Store Type":     None if ss.get("f_tipe", "All store types") == "All store types" else ss.f_tipe,
+              "~Remark":              (ss.get("f_remark") or "").strip() or None,
+              "~Store ID":            (ss.get("f_sid") or "").strip() or None,
+              "~Store Name":          (ss.get("f_sname") or "").strip() or None,
+              "~Customer Store Code": (ss.get("f_ref") or "").strip() or None}      # Reference ID = Customer Store Code
     with st.container(key="noo_toolbar"):
         b1, b2, b3, b4, info = st.columns([1, 1.4, 1.3, 1.5, 4.8], gap="small", vertical_alignment="center")
         b1.button(":material/refresh: Refresh", width="stretch", key="tombol_refresh", on_click=refresh_data_toko,
@@ -871,22 +888,28 @@ def tab_noo():
     pilih_idx = [i for i in hasil_edit.index[hasil_edit["Pilih"] == True].tolist() if i in ss.df_toko.index]
     pasangan_pilih = tuple((str(ss.df_toko.loc[i, "Customer Store Code"]).strip(),
                             str(ss.df_toko.loc[i, "Customer Store Name"]).strip()) for i in pilih_idx)
-    _STATUS_BOLEH_DMS = (STATUS_VALID, "Existing")          # status asal yang boleh ke DMS Done / DMS & Basis Done
-    tombol_aktif, tombol_info = False, "Tick rows that are already Generate ID / Existing and saved."
+    # status asal yang boleh: DMS Done <- Generate ID / Existing; DMS & Basis Done <- Generate ID / Existing / DMS Done
+    _BOLEH_DMS   = (STATUS_VALID, "Existing")
+    _BOLEH_BASIS = (STATUS_VALID, "Existing", _shared.STATUS_DMS)
+    aktif_dms, aktif_basis, tombol_info = False, False, "Tick rows that are already Generate ID / Existing and saved."
     if pasangan_pilih:
         status_sb = _shared.sb_baca_status_id_singkat(pasangan_pilih)
         if status_sb is None:
             tombol_info = "Could not read Supabase to verify. Try again."
         else:
-            tombol_aktif = all(status_sb.get(p, ("", ""))[0] in _STATUS_BOLEH_DMS and not _id_kosong(status_sb.get(p, ("", ""))[1])
-                               for p in pasangan_pilih)
-            tombol_info = "" if tombol_aktif else "Only rows saved as Generate ID / Existing with a Store ID in Supabase can be marked."
+            _ada_id = lambda p: not _id_kosong(status_sb.get(p, ("", ""))[1])
+            aktif_dms   = all(status_sb.get(p, ("", ""))[0] in _BOLEH_DMS and _ada_id(p) for p in pasangan_pilih)
+            # bulk: cukup ada SATU baris yang memenuhi syarat; baris lain dilewati saat klik (lihat siap_idx di bawah)
+            aktif_basis = any(status_sb.get(p, ("", ""))[0] in _BOLEH_BASIS and _ada_id(p) for p in pasangan_pilih)
+            tombol_info = "" if aktif_dms else "DMS Done: only rows saved as Generate ID / Existing with a Store ID can be marked."
     klik_dms   = tempat_dms.button("DMS Done", type="primary", key="tombol_dms_done", width="stretch",
-                                   disabled=not tombol_aktif, help=tombol_info or None)
+                                   disabled=not aktif_dms, help=tombol_info or None)
     klik_basis = tempat_basis.button("DMS & Basis Done", type="primary", key="tombol_basis_done", width="stretch",
-                                     disabled=not tombol_aktif, help=tombol_info or None)
+                                     disabled=not aktif_basis,
+                                     help=None if aktif_basis else "Tick at least one row saved as Generate ID / Existing / DMS Done with a Store ID. Other ticked rows are skipped.")
     if klik_dms or klik_basis:
         status_baru = _shared.STATUS_DMS if klik_dms else _shared.STATUS_BASIS
+        _STATUS_BOLEH_DMS = _BOLEH_DMS if klik_dms else _BOLEH_BASIS
         segar = _shared.sb_baca_status_id(pasangan_pilih)         # verifikasi ULANG saat klik, tanpa cache
         if segar is None:
             ss.pesan_toast = "Could not verify with Supabase — status not changed."
@@ -1208,9 +1231,11 @@ def tab_noo():
 # ═════════════════════════════════════════════════════════════════════════════
 SKU_TABLE    = "sku_mapping"
 SKU_TAGGING  = ["Not Yet", "Done"]
-KUNCI_NOO    = ("f_tgl_awal", "f_tgl_akhir", "f_region", "f_distri", "f_brand", "f_status", "f_cc", "f_city", "f_tipe")
+KUNCI_NOO    = ("f_tgl_awal", "f_tgl_akhir", "f_region", "f_distri", "f_brand", "f_status", "f_cc", "f_city", "f_tipe",
+             "f_remark", "f_sid", "f_sname", "f_ref")
 NOO_FILTER_DAFTAR = [("dari", "Date from"), ("sampai", "Date to"), ("region", "Region"), ("distri", "Distributor"),
-                     ("brand", "Brand"), ("status", "Status"), ("cc", "Customer Code"), ("city", "City"), ("tipe", "Store Type")]
+                     ("brand", "Brand"), ("status", "Status"), ("cc", "Customer Code"), ("city", "City"), ("tipe", "Store Type"),
+                     ("remark", "Remark"), ("sid", "Store ID"), ("sname", "Store Name"), ("ref", "Reference ID")]
 NOO_FILTER_AWAL = {"dari", "sampai", "region", "distri", "brand", "status"}       # tampil secara default
 # bobot lebar kolom filter (default 1): nama distributor / customer panjang, popup dropdown selebar kotaknya
 LEBAR_FILTER = {"distri": 2.4, "nama": 2.4, "cc": 1.3, "prod": 1.6}

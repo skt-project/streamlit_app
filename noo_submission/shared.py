@@ -70,7 +70,7 @@ TABLE_RIWAYAT      = "riwayat_noo"
 TABLE_HISTORY_NOO  = "NOO_GENERATOR_ID"
 TABLE_SKU_MAPPING  = "sku_mapping"
 BQ_MASTER_STORE    = "gt_schema.master_store_database_basis"
-BQ_KOLOM_KODE_TOKO = "dst_id_g2g"   # = Customer Store Code (kode toko dari distributor)
+BQ_KOLOM_KODE_TOKO = "reference_id_g2g"   # = Customer Store Code (kode toko dari distributor, mis. DST036XXX)
 
 # ─────────────────────────────── VALIDASI ─────────────────────────────────────
 # >>> DAFTAR STATUS DROPDOWN "Validation" (Store Validation) <<<
@@ -171,6 +171,27 @@ def bq_cari_duplikat_kode(kode_list) -> tuple:
         return {k for k in kode_bersih if k.upper() in ketemu}, set()
     except Exception:
         return set(), kode_bersih
+
+def bq_cari_id_master(kode_list) -> tuple:
+    """Seperti bq_cari_duplikat_kode, tapi mengembalikan ({KODE_UPPER: cust_id (Store ID) di master, '' bila kosong}, kode_gagal)."""
+    kode_bersih = {str(k).strip() for k in kode_list if str(k).strip()}
+    if not kode_bersih:
+        return {}, set()
+    try:
+        client = get_bq_client()
+        query = f"""
+            SELECT UPPER(TRIM(CAST({BQ_KOLOM_KODE_TOKO} AS STRING))) AS kode,
+                   MAX(IFNULL(UPPER(TRIM(CAST(cust_id AS STRING))), '')) AS cust_id
+            FROM `{GCP_PROJECT_ID}.{BQ_MASTER_STORE}`
+            WHERE UPPER(TRIM(CAST({BQ_KOLOM_KODE_TOKO} AS STRING))) IN UNNEST(@kode)
+            GROUP BY kode
+        """
+        cfg = bigquery.QueryJobConfig(query_parameters=[
+            bigquery.ArrayQueryParameter("kode", "STRING", [k.upper() for k in kode_bersih])
+        ])
+        return {r.kode: (r.cust_id or "") for r in client.query(query, job_config=cfg).result()}, set()
+    except Exception:
+        return {}, kode_bersih
 #--------------------------------------------
 
 def warnai_validasi(v):
@@ -1361,7 +1382,10 @@ def tampilkan_keterangan_noo():
         jenis, _, teks = ss.noo_keterangan.partition(":")
         {"success": st.success, "warning": st.warning, "error": st.error}.get(jenis, st.caption)(teks)
 
-def noo_row_ke_supabase(row: pd.Series, waktu_submit: str) -> dict:
+REMARK_DI_MASTER = "Existing in G2G (master basis)"
+REMARK_DI_INPUT_NOO = "Existing (already in INPUT_NOO)"
+
+def noo_row_ke_supabase(row: pd.Series, waktu_submit: str, remark_existing: str = "", store_id_existing: str = "") -> dict:
     def val(k):
         v = row.get(k, "")
         if pd.isna(v):
@@ -1374,6 +1398,13 @@ def noo_row_ke_supabase(row: pd.Series, waktu_submit: str) -> dict:
     data["created_at"]   = waktu_submit
     data["tagging"]      = STATUS_REVIEW
     data["generated_at"] = None
+    if remark_existing:
+        # NXP/BB yang kodenya sudah ada (master basis / INPUT_NOO): tetap masuk INPUT_NOO, tapi sebagai Existing + remark
+        data["tagging"] = "Existing"
+        if str(store_id_existing or "").strip():
+            data["Store ID"] = str(store_id_existing).strip()      # dari master basis (cust_id) / Store ID tersimpan di Supabase
+        remark_lama = str(data.get("Remark") or "").strip()
+        data["Remark"] = f"{remark_existing} | {remark_lama}" if remark_lama else remark_existing
     return data
 
 # ─────────────────────────────── KIRIM NOO KE GOOGLE SHEET ────────────────────
