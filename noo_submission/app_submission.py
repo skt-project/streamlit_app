@@ -2483,7 +2483,7 @@ def cari_duplikat_noo_per_brand(df: pd.DataFrame):
         remark_i = _shared.REMARK_DI_MASTER if i in dup_master else _shared.REMARK_DI_INPUT_NOO
         sid_i = (id_master.get(i) or id_sb.get(i, "")) if i in dup_master else id_sb.get(i, "")
         if not sid_i:      # Existing harus punya Store ID: belum ada (record G2G-nya belum digenerate) -> beri catatan untuk BD
-            remark_i += " | generate id first"
+            remark_i += _shared.REMARK_GENERATE_DULU
         ada_master[i] = (remark_i, sid_i)
     dup_idx = semua_dup - set(ada_master)
     label = sorted({f"{kode[i]} ({'G2G' if brand[i] == '12' else 'NXP/BB' if brand[i] == '17' else brand[i]})" for i in dup_idx})

@@ -1382,8 +1382,9 @@ def tampilkan_keterangan_noo():
         jenis, _, teks = ss.noo_keterangan.partition(":")
         {"success": st.success, "warning": st.warning, "error": st.error}.get(jenis, st.caption)(teks)
 
-REMARK_DI_MASTER = "Existing in G2G (master basis)"
-REMARK_DI_INPUT_NOO = "Existing (already in INPUT_NOO)"
+REMARK_DI_MASTER = "Existing di G2G (master basis)"
+REMARK_DI_INPUT_NOO = "Existing (sudah ada di INPUT_NOO)"
+REMARK_GENERATE_DULU = " | generate ID dulu"
 
 def noo_row_ke_supabase(row: pd.Series, waktu_submit: str, remark_existing: str = "", store_id_existing: str = "") -> dict:
     def val(k):
