@@ -771,7 +771,12 @@ def tab_noo():
     mulai = (ss.halaman_data - 1) * ukuran
     akhir = min(mulai + ukuran, total_filter)
 
-    if total_filter == 0:
+    tanda = (status, distributor, brand, region_nilai, tuple(rentang), tuple(ekstra.values()), ss.halaman_data, ukuran, ss.versi_impor)
+    # Baris yang baru di-Generate ID / diubah statusnya tapi belum di-Save tidak lagi cocok filter (mis. Status = Need Review),
+    # namun harus TETAP tampil sampai Save changes. Jadi jangan berhenti di "No stores match" selama snapshot masih hidup.
+    snapshot_hidup = (ss.snapshot is not None and ss.tanda_tangan == tanda and len(ss.snapshot) > 0
+                      and ss.snapshot.index.isin(ss.df_toko.index).all())
+    if total_filter == 0 and not snapshot_hidup:
         with tempat_unduh.container():
             st.download_button(":material/download: Download NOO", b"", "hasil_noo.xlsx",
                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -780,7 +785,6 @@ def tab_noo():
         st.info("No stores match the filter.")
         return
 
-    tanda = (status, distributor, brand, region_nilai, tuple(rentang), tuple(ekstra.values()), ss.halaman_data, ukuran, ss.versi_impor)
     # snapshot lama yang barisnya sudah tidak ada di df_toko (data dimuat ulang / baris dihapus di sesi lain) -> bangun ulang
     if ss.snapshot is not None and not ss.snapshot.index.isin(ss.df_toko.index).all():
         ss.snapshot = None
@@ -1187,7 +1191,10 @@ def tab_noo():
     kolom_footer  = st.columns([14]+[1]*(len(nomor_halaman)+2))
     teks_belum    = f'<span class="teks-belumsimpan">● {len(ss.baris_kotor)} rows unsaved</span>' if ss.baris_kotor else ""
     kolom_footer[0].markdown(
-        f'<div class="teks-showing">Showing {mulai+1:,} – {akhir:,} of {total_filter:,} stores{teks_belum}</div>',
+        (f'<div class="teks-showing">Showing {mulai+1:,} – {akhir:,} of {total_filter:,} stores{teks_belum}</div>'
+         if total_filter else
+         f'<div class="teks-showing">Showing {len(ss.snapshot):,} edited row(s) that no longer match the filter — '
+         f'they disappear after Save changes{teks_belum}</div>'),
         unsafe_allow_html=True)
     kolom_footer[1].button("‹",key="hal_sebelum",disabled=ss.halaman_data<=1,
                             on_click=atur_halaman_data,args=(ss.halaman_data-1,),width="stretch")
