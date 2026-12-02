@@ -1526,7 +1526,7 @@ def halaman_pengajuan_noo():
                     spv, sales = input_spv_sales(distri_nama, f"bulk_{idx}", c8, c9, spv_sales_lookup)
                     tipe = c10.selectbox(lbl,[""] + JENIS_TOKO_DEFAULT,label_visibility="collapsed",key=f"bulk_tipe_{idx}")
                     baris.update({
-                        "Customer Code":baris.get("Customer Code","") or custcode_final,
+                        "Customer Code":custcode_final,      # selalu ikut pilihan NXP/G2G saat ini (jangan pakai nilai lama di baris)
                         "Customer Branch Code":branch_code,
                         "Customer Store Name":str(baris.get("Store Name","")).strip(),   # = Store Name (bukan nama distributor)
                         "Group Name":distri_nama,
