@@ -686,7 +686,7 @@ def tab_noo():
     if ss.pop("reset_filter", False):
         ss.f_status = "All statuses"; ss.f_distri = "All distributors"; ss.f_brand = "All brands"; ss.f_region = "All regions"
         ss.f_cc = "All customer codes"; ss.f_city = "All cities"; ss.f_tipe = "All store types"
-        ss.f_remark = ss.f_sid = ss.f_sname = ss.f_ref = ""
+        ss.f_remark = "All remarks"; ss.f_sid = ss.f_sname = ss.f_ref = ""
         ss.pop("f_tgl_awal",None); ss.pop("f_tgl_akhir",None)
 
     opsi_jenis  = sorted((set(JENIS_TOKO_DEFAULT) | set(ss.df_toko["Store Type"].dropna().astype(str))) - {""})
@@ -701,7 +701,7 @@ def tab_noo():
     for _k, _key, _nilai in (("region", "f_region", "All regions"), ("distri", "f_distri", "All distributors"),
                              ("brand", "f_brand", "All brands"), ("status", "f_status", "All statuses"),
                              ("cc", "f_cc", "All customer codes"), ("city", "f_city", "All cities"),
-                             ("tipe", "f_tipe", "All store types"), ("remark", "f_remark", ""), ("sid", "f_sid", ""),
+                             ("tipe", "f_tipe", "All store types"), ("remark", "f_remark", "All remarks"), ("sid", "f_sid", ""),
                              ("sname", "f_sname", ""), ("ref", "f_ref", "")):
         if not vis.get(_k):
             ss[_key] = _nilai
@@ -716,7 +716,9 @@ def tab_noo():
     if ss.get("f_distri") not in daftar_distri:
         ss["f_distri"] = "All distributors"       # distributor terpilih tidak ada di Region ini
     opsi_cc, opsi_city, opsi_tipe = ["All customer codes"] + _uniq("Customer Code"), ["All cities"] + _uniq("City"), ["All store types"] + _uniq("Store Type")
-    for _key, _opsi, _nilai in (("f_cc", opsi_cc, "All customer codes"), ("f_city", opsi_city, "All cities"), ("f_tipe", opsi_tipe, "All store types")):
+    opsi_remark = ["All remarks"] + _uniq("Remark")
+    for _key, _opsi, _nilai in (("f_cc", opsi_cc, "All customer codes"), ("f_city", opsi_city, "All cities"), ("f_tipe", opsi_tipe, "All store types"),
+                                ("f_remark", opsi_remark, "All remarks")):
         if ss.get(_key) not in _opsi:
             ss[_key] = _nilai
     _w = {
@@ -731,7 +733,7 @@ def tab_noo():
         "city":   lambda c: c.selectbox("City", opsi_city, key="f_city", on_change=reset_halaman_data),
         "tipe":   lambda c: c.selectbox("Store Type", opsi_tipe, key="f_tipe", on_change=reset_halaman_data),
         # filter teks (mengandung, tanpa peduli huruf besar/kecil); tekan Enter untuk menerapkan
-        "remark": lambda c: c.text_input("Remark", key="f_remark", placeholder="Search remark...", on_change=reset_halaman_data),
+        "remark": lambda c: c.selectbox("Remark", opsi_remark, key="f_remark", on_change=reset_halaman_data),
         "sid":    lambda c: c.text_input("Store ID", key="f_sid", placeholder="Search Store ID...", on_change=reset_halaman_data),
         "sname":  lambda c: c.text_input("Store Name", key="f_sname", placeholder="Search store name...", on_change=reset_halaman_data),
         "ref":    lambda c: c.text_input("Reference ID", key="f_ref", placeholder="Customer Store Code...", on_change=reset_halaman_data),
@@ -757,7 +759,7 @@ def tab_noo():
     ekstra = {"Customer Code":  None if ss.get("f_cc", "All customer codes") == "All customer codes" else ss.f_cc,
               "City":           None if ss.get("f_city", "All cities") == "All cities" else ss.f_city,
               "Store Type":     None if ss.get("f_tipe", "All store types") == "All store types" else ss.f_tipe,
-              "~Remark":              (ss.get("f_remark") or "").strip() or None,
+              "Remark":         None if ss.get("f_remark", "All remarks") == "All remarks" else ss.f_remark,
               "~Store ID":            (ss.get("f_sid") or "").strip() or None,
               "~Store Name":          (ss.get("f_sname") or "").strip() or None,
               "~Customer Store Code": (ss.get("f_ref") or "").strip() or None}      # Reference ID = Customer Store Code
