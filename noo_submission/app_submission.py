@@ -1819,8 +1819,28 @@ def _isi_store_id_otomatis(kandidat):
 def _tagging_dari_jenis(jenis: str) -> str:
     return STATUS_REVIEW if jenis == "NOO" else jenis
 
+def _nama_jejak_konfirmasi() -> str:
+    """Siapa yang mengonfirmasi: RSA = 'RSA - <nama yang dipilih saat Welcome>' (belum memilih -> username); lainnya sama
+    dengan nama_pengguna (BD Support: username, SPV: 'SPV - KODE', Admin: 'Admin - KODE')."""
+    ss = st.session_state
+    user = ss.get("user") or {}
+    if str(user.get("tagging") or "").strip().upper() == "RSA" and ss.get("rsa_nama"):
+        return f"RSA - {ss.rsa_nama}"
+    return nama_pengguna(user)
+
 def simpan_konfirmasi_spv(baris: list) -> tuple[int, list]:
     berhasil, gagal = 0, []
+    # Kolom jejak di INPUT_NOO (opsional, dibuat lewat SQL): spv_confirmed_by, last_change_by, last_change_at, status_history
+    try:
+        _rows = ambil_raw_noo()
+        _kolom = {re.sub(r"[^a-z0-9]", "", k.lower()): k for k in (_rows[0] if _rows else {})}
+    except Exception:
+        _kolom = {}
+    kol = {n: _kolom[n] for n in ("spvconfirmedby", "lastchangeby", "lastchangeat", "statushistory") if n in _kolom}
+    siapa = _nama_jejak_konfirmasi()
+    waktu = datetime.datetime.now(ZONA_WAKTU)
+    riwayat = (_shared.sb_baca_riwayat([(str(b["store_code"]).strip(), str(b.get("csn", b["distributor"])).strip()) for b in baris])
+               if "statushistory" in kol else {})
     for b in baris:
         kode = str(b["store_code"]).strip()
         nama = str(b.get("csn", b["distributor"])).strip()   # Customer Store Name asli (kunci update)
@@ -1833,6 +1853,16 @@ def simpan_konfirmasi_spv(baris: list) -> tuple[int, list]:
         if b["jenis_outlet"] == "Existing":
             patch["Store ID"]     = str(b["store_id_validasi"]).strip()
             patch["generated_at"] = None
+        if "spvconfirmedby" in kol:
+            patch[kol["spvconfirmedby"]] = siapa          # siapa yang mengonfirmasi dari BD & RSA NOO Check / SPV Confirmation
+        if "lastchangeby" in kol:
+            patch[kol["lastchangeby"]] = siapa
+        if "lastchangeat" in kol:
+            patch[kol["lastchangeat"]] = waktu.isoformat(timespec="seconds")
+        if "statushistory" in kol:
+            entri = f"[{waktu.strftime('%Y-%m-%d %H:%M:%S')}] {siapa}: SPV Confirmation > {b['jenis_outlet']}"
+            lama_r = riwayat.get((kode, nama), "")
+            patch[kol["statushistory"]] = f"{lama_r} ; {entri}" if lama_r.strip() else entri
         if sb_patch_by_kode_nama(TABLE_SUBMIT_NOO, kode, nama, patch):
             berhasil += 1
             st.session_state.setdefault("spv_selesai", set()).add(b["id"])   # langsung hilang dari daftar

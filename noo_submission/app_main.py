@@ -51,6 +51,15 @@ def nama_pengguna() -> str:
         return uname
     # username distributor = company code
     return f"Admin - {uname.upper()}" if uname else "Admin"
+def nama_jejak() -> str:
+    """Nama untuk jejak perubahan (kolom Remark_by / Generate_by / Status_history). RSA: 'RSA - <nama yang dipilih saat Welcome>',
+    belum memilih nama -> username. BD Support: username. Admin distributor: 'Admin - KODE'."""
+    ss = st.session_state
+    user = ss.get("user") or {}
+    if str(user.get("tagging") or "").strip().upper() == "RSA" and ss.get("rsa_nama"):
+        return f"RSA - {ss.rsa_nama}"
+    return nama_pengguna()
+
 # GENERATOR ID
 def resequence_prefix(df: pd.DataFrame, prefix: str) -> list:
     if not prefix or _shared.PAKAI_COUNTER_PUSAT:
@@ -393,6 +402,33 @@ def _cap_waktu_status(patch: dict, tagging_baru: str, status_lama) -> dict:
         patch[kolom[nama_kolom]] = datetime.datetime.now(ZONA_WAKTU).isoformat(timespec="seconds")
     return patch
 
+# Kolom jejak di INPUT_NOO (opsional, dibuat lewat SQL): generated_by, last_change_by, last_change_at, status_history.
+# Kalau kolom belum ada, tidak ada yang ditambahkan ke patch (Save tetap jalan, jejak tetap ke Google Sheet).
+_JEJAK_NORM = ("generatedby", "lastchangeby", "lastchangeat", "statushistory")
+
+def _kolom_jejak() -> dict:
+    try:
+        rows = ambil_raw_noo()
+        kolom = {re.sub(r"[^a-z0-9]", "", k.lower()): k for k in (rows[0] if rows else {})}
+    except Exception:
+        return {}
+    return {n: kolom[n] for n in _JEJAK_NORM if n in kolom}
+
+def _cap_jejak(patch: dict, remark: dict, kol: dict, riwayat_lama: str = "") -> dict:
+    """Tambahkan siapa / kapan / riwayat perubahan (dari _remark_perubahan) ke patch Supabase. kol = hasil _kolom_jejak()."""
+    if not remark or not kol:
+        return patch
+    if "lastchangeby" in kol:
+        patch[kol["lastchangeby"]] = remark.get("Remark_by")
+    if "lastchangeat" in kol:
+        patch[kol["lastchangeat"]] = _iso_wib(remark["Remark_at"])
+    if "generatedby" in kol and remark.get("Generate_by"):
+        patch[kol["generatedby"]] = remark["Generate_by"]
+    if "statushistory" in kol:
+        entri = remark.get("Status_history", "")
+        patch[kol["statushistory"]] = f"{riwayat_lama} ; {entri}" if str(riwayat_lama).strip() else entri
+    return patch
+
 
 def _distri_pertama(df, idx_list) -> str:
     if "Distributor" not in df.columns:
@@ -427,7 +463,16 @@ def _remark_perubahan(status_lama, id_lama, status_baru, id_baru) -> dict:
     if il != ib:
         hasil["Remark_ID"] = f"{il or 'null'} > {ib or 'null'}"
     if hasil:
-        hasil["Remark_at"] = datetime.datetime.now(ZONA_WAKTU).strftime("%Y-%m-%d %H:%M:%S")
+        waktu = datetime.datetime.now(ZONA_WAKTU).strftime("%Y-%m-%d %H:%M:%S")
+        siapa = nama_jejak()
+        hasil["Remark_at"] = waktu
+        hasil["Remark_by"] = siapa
+        entri = f"[{waktu}] {siapa}: " + (f"{sl} > {sb}" if sl != sb else f"{sb} (status tetap)")
+        if il != ib:
+            entri += f" (ID {il or 'null'} > {ib or 'null'})"
+        hasil["Status_history"] = entri
+        if sb == STATUS_VALID and ib and il != ib:       # Store ID baru di-generate / dibuat ulang
+            hasil["Generate_by"] = siapa
     return hasil
 
 def _item_sheet(df, idx, kode, nama, remark=None) -> dict:
@@ -470,13 +515,16 @@ def _item_sheet(df, idx, kode, nama, remark=None) -> dict:
 
 def ubah_status_dan_simpan(df, idx_list, status_lama) -> list:
     masalah, item_sheet = [], []
+    kol_jejak = _kolom_jejak()
+    riwayat = (_shared.sb_baca_riwayat([(str(df.loc[i, "Customer Store Code"]).strip(), str(df.loc[i, "Customer Store Name"]).strip())
+                                        for i in idx_list]) if "statushistory" in kol_jejak else {})
     for i in idx_list:
         kode = str(df.loc[i, "Customer Store Code"]).strip()
         nama = str(df.loc[i, "Customer Store Name"]).strip()
-        if kode and nama and sb_patch_by_kode_nama(
-                TABLE_SUBMIT_NOO, kode, nama,
-                _cap_waktu_status({"tagging": df.loc[i, "Validasi"]}, df.loc[i, "Validasi"], status_lama.get(i))):
-            remark = _remark_perubahan(status_lama.get(i), df.loc[i, "Store ID"], df.loc[i, "Validasi"], df.loc[i, "Store ID"])
+        remark = _remark_perubahan(status_lama.get(i), df.loc[i, "Store ID"], df.loc[i, "Validasi"], df.loc[i, "Store ID"])
+        patch = _cap_jejak(_cap_waktu_status({"tagging": df.loc[i, "Validasi"]}, df.loc[i, "Validasi"], status_lama.get(i)),
+                           remark, kol_jejak, riwayat.get((kode, nama), ""))
+        if kode and nama and sb_patch_by_kode_nama(TABLE_SUBMIT_NOO, kode, nama, patch):
             item_sheet.append(_item_sheet(df, i, kode, nama, remark))
             continue
         df.loc[i, "Validasi"] = status_lama.get(i, STATUS_REVIEW)
@@ -515,6 +563,9 @@ def simpan_perubahan():
     with _ukur_ke(wsave, "Supabase baca status sebelum (sb_baca_status_id)"):
         sebelum = _shared.sb_baca_status_id([(str(df.loc[i,"Customer Store Code"]).strip(), str(df.loc[i,"Customer Store Name"]).strip())
                                              for i in baris_target]) or {}
+    kol_jejak = _kolom_jejak()       # kolom jejak (siapa / kapan / riwayat) di Supabase, bila sudah dibuat
+    riwayat = (_shared.sb_baca_riwayat([(str(df.loc[i,"Customer Store Code"]).strip(), str(df.loc[i,"Customer Store Name"]).strip())
+                                        for i in baris_target]) if "statushistory" in kol_jejak else {})
     t_loop = time.perf_counter()
     for idx in baris_target:
         kode  = str(df.loc[idx,"Customer Store Code"]).strip()
@@ -545,12 +596,14 @@ def simpan_perubahan():
                 if pd.notna(df.loc[idx,"Generated At"]):
                     patch["generated_at"] = _iso_wib(df.loc[idx,"Generated At"])
 
+        lama = sebelum.get((kode, nama))
+        remark = (_remark_perubahan(lama[0], lama[1], df.loc[idx,"Validasi"], df.loc[idx,"Store ID"])
+                  if lama is not None else {})
+        _cap_jejak(patch, remark, kol_jejak, riwayat.get((kode, nama), ""))     # siapa yang ubah / generate + riwayat
+
         if sb_patch_by_kode_nama(TABLE_SUBMIT_NOO, kode, nama, patch):
             ss.baris_kotor.discard(idx)
             ss.baris_perlu_push.discard(idx)
-            lama = sebelum.get((kode, nama))
-            remark = (_remark_perubahan(lama[0], lama[1], df.loc[idx,"Validasi"], df.loc[idx,"Store ID"])
-                      if lama is not None else {})
             untuk_sheet.append(_item_sheet(df, idx, kode, nama, remark))   # semua yang di-Save ikut ke sheet (edit + Generate ID + jejak)
         else:
             gagal_kunci.append(f"{kode}/{nama}")
@@ -881,9 +934,14 @@ def tab_noo():
     # Kolom SPV Confirmation (hanya tampilan, tidak disimpan): dari kolom spv_confirmed di INPUT_NOO, dicocokkan lewat
     # Customer Store Code + Customer Store Name asli. "-" = kolom spv_confirmed belum ada di tabel.
     _spv_ada, _spv_peta = False, {}
+    _jejak_ada, _jejak_peta = set(), {}      # kolom jejak yang sudah ada di Supabase (generated_by, last_change_by/at, spv_confirmed_by)
     for _r in (ambil_raw_noo() or []):
         _pr = {re.sub(r"[^a-z0-9]", "", str(k).lower()): v for k, v in _r.items()}
         _spv_ada = _spv_ada or ("spvconfirmed" in _pr)
+        _jejak_ada |= {n for n in ("generatedby", "lastchangeby", "lastchangeat", "spvconfirmedby") if n in _pr}
+        _jejak_peta[(str(_pr.get("customerstorecode", "")).strip().upper(), str(_pr.get("customerstorename", "")).strip())] = (
+            str(_pr.get("generatedby") or "").strip(), str(_pr.get("lastchangeby") or "").strip(),
+            str(_pr.get("lastchangeat") or "")[:16].replace("T", " "), str(_pr.get("spvconfirmedby") or "").strip())
         _spv_peta[(str(_pr.get("customerstorecode", "")).strip().upper(), str(_pr.get("customerstorename", "")).strip())] =             str(_pr.get("spvconfirmed", "")).strip().lower() in ("true", "t", "1", "yes")
     # Validation selain Need Review / Existing (Generate ID, DMS Done, DMS & Basis Done) = outlet sudah lewat tahap konfirmasi
     # -> otomatis tampil Confirmed, walau spv_confirmed di INPUT_NOO belum True. Existing / Need Review tetap ikut spv_confirmed.
@@ -894,6 +952,20 @@ def tab_noo():
                               or _spv_peta.get((str(c).strip().upper(), str(n).strip())))
          else "Not yet")
         for c, n, v in zip(ss.snapshot["Customer Store Code"], ss.snapshot["Customer Store Name"], ss.snapshot["Validasi"])]
+    if _jejak_ada:       # siapa yang men-generate ID / mengonfirmasi / mengubah terakhir (hanya tampilan; sumber: kolom jejak di INPUT_NOO)
+        _kj = [(str(c).strip().upper(), str(n).strip())
+               for c, n in zip(ss.snapshot["Customer Store Code"], ss.snapshot["Customer Store Name"])]
+        for _norm_kol, _nama_kol, _pos, _lebar in (("spvconfirmedby", "Confirmed By", 3, 160), ("generatedby", "Generated By", 0, 150),
+                                                   ("lastchangeby", "Last Change By", 1, 170), ("lastchangeat", "Last Change At", 2, 150)):
+            if _norm_kol not in _jejak_ada:
+                continue
+            tampil_grid[_nama_kol] = [(_jejak_peta.get(k) or ("", "", "", ""))[_pos] or "-" for k in _kj]
+            _kol_baru = dict(name=_nama_kol, label=_nama_kol, kind="ro", width=_lebar)
+            if _nama_kol == "Confirmed By":     # tepat di samping SPV Confirmation
+                _pos_spv = next((n for n, c in enumerate(kolom_grid) if c["name"] == "SPV Confirmation"), len(kolom_grid) - 1)
+                kolom_grid.insert(_pos_spv + 1, _kol_baru)
+            else:
+                kolom_grid.append(_kol_baru)
     tampil_grid["Customer Store Name"] = tampil_grid["Store Name"]
     hasil_edit = noo_grid(tampil_grid, kolom_grid, key=f"noo_grid_{ss.kunci_editor}",
                           select_all=select_all, warna=warna_css, terkunci=_shared.STATUS_TERKUNCI)

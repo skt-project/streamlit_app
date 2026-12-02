@@ -522,6 +522,27 @@ def sb_baca_status_id(pasangan) -> dict:
 def sb_baca_status_id_singkat(pasangan: tuple):
     return sb_baca_status_id(pasangan)
 
+def sb_baca_riwayat(pasangan) -> dict:
+    """{(kode, nama): isi kolom status_history di INPUT_NOO}, dipakai untuk MENAMBAH riwayat (tidak menimpa). Kosong ({}) bila
+    kolom belum dibuat / gagal baca: jejak tetap disimpan, hanya riwayat lamanya tidak ikut disambung."""
+    pasangan = {(str(k).strip(), str(n).strip()) for k, n in pasangan if str(k).strip()}
+    kode_list = sorted({k for k, _ in pasangan})
+    hasil = {}
+    try:
+        for i in range(0, len(kode_list), 100):
+            daftar = ",".join('"' + k.replace('"', '') + '"' for k in kode_list[i:i + 100])
+            r = requests.get(f"{SUPABASE_URL}/rest/v1/{TABLE_SUBMIT_NOO}", headers={**_SB_HEADERS, "Prefer": ""},
+                             params={"select": '"Customer Store Code","Customer Store Name",status_history',
+                                     "Customer Store Code": f"in.({daftar})"}, timeout=15)
+            r.raise_for_status()
+            for row in r.json():
+                kunci = (str(row.get("Customer Store Code") or "").strip(), str(row.get("Customer Store Name") or "").strip())
+                if kunci in pasangan:
+                    hasil[kunci] = str(row.get("status_history") or "")
+        return hasil
+    except Exception:
+        return {}
+
 def sb_delete(table: str, filters: dict):
     if not filters or any(str(v).strip() == "" for v in filters.values()):
         return 0, "filter kosong, penghapusan dibatalkan"
@@ -1441,6 +1462,9 @@ NOO_SHEET_KOLOM = [
     "Remark_status",   # contoh: "Need Review > Generate ID"
     "Remark_ID",       # contoh: "null > IESM07800", "IESM07800 > null", "IESM07800 > IESM07801"
     "Remark_at",       # waktu (WIB) perubahan terakhir
+    "Remark_by",       # siapa yang melakukan perubahan terakhir (RSA: nama yang dipilih saat Welcome)
+    "Generate_by",     # siapa yang men-generate Store ID (terisi saat ID dibuat / dibuat ulang)
+    "Status_history",  # riwayat lengkap, bertambah terus: "[waktu] nama: Need Review > Generate ID (ID null > XXX)" dipisah " ; "
 ]
 
 def _noo_sheet_credentials():
@@ -1513,6 +1537,10 @@ def update_generate_id_di_sheet(items: list) -> tuple:
                 # kolom lain yang ikut diedit (Store Name, City, Store Address, Longitude, Latitude, Store Type, ...)
                 for kol, nilai in it.get("nilai", {}).items():
                     if kol in NOO_SHEET_KOLOM:
+                        if kol == "Status_history":      # riwayat: tambahkan di belakang isi lama, jangan ditimpa
+                            ci = NOO_SHEET_KOLOM.index(kol)
+                            lama = semua[n - 1][ci] if len(semua[n - 1]) > ci else ""
+                            nilai = f"{lama} ; {nilai}" if str(lama).strip() else nilai
                         update.append({"range": gspread.utils.rowcol_to_a1(n, NOO_SHEET_KOLOM.index(kol) + 1),
                                        "values": [["" if nilai is None else str(nilai)]]})
         if update:
