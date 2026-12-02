@@ -367,6 +367,8 @@ def _patch_kolom_edit(baris: pd.Series) -> dict:
             continue
         v = baris[kol]
         if pd.isna(v) or (isinstance(v, str) and not v.strip()):
+            if kol == "Remark":
+                continue          # Remark kosong di layar TIDAK boleh menimpa (menghapus) Remark yang sudah tersimpan di Supabase
             v = None
         elif kol in ("Longitude", "Latitude"):
             v = float(v)
@@ -648,6 +650,20 @@ def terapkan_filter(df, status, distributor="All distributors", rentang=None, br
         m &= df["Distributor"].astype(str).str.strip().str.startswith(distributor.strip())
     return df[m]
 
+def simpan_remark_tertunda(master: pd.DataFrame, hasil_edit: pd.DataFrame):
+    """Remark yang baru diketik di grid (belum di-Save) dipindahkan ke master + ditandai belum tersimpan, SEBELUM tombol
+    massal (DMS Done / DMS & Basis Done / Generate ID) membangun ulang grid. Tanpa ini, grid dibuat ulang dan ketikan hilang.
+    Berlaku untuk semua status (Need Review, Existing, Generate ID, DMS Done, DMS & Basis Done)."""
+    if "Remark" not in hasil_edit.columns:
+        return
+    idx = [i for i in hasil_edit.index if i in master.index]
+    baru = hasil_edit.loc[idx, "Remark"].fillna("").astype(str)
+    lama = master.loc[idx, "Remark"].fillna("").astype(str)
+    beda = [i for i in idx if baru[i] != lama[i]]
+    if beda:
+        master.loc[beda, "Remark"] = baru[beda]
+        st.session_state.baris_kotor.update(beda)
+
 def terapkan_edit(master: pd.DataFrame, hasil_edit: pd.DataFrame):
     kolom_edit_valid = [c for c in KOLOM_EDIT if c in hasil_edit.columns]
     baru = hasil_edit[kolom_edit_valid]
@@ -910,6 +926,7 @@ def tab_noo():
                                      disabled=not aktif_basis,
                                      help=None if aktif_basis else "Tick at least one row saved as Generate ID / Existing / DMS Done with a Store ID. Other ticked rows are skipped.")
     if klik_dms or klik_basis:
+        simpan_remark_tertunda(ss.df_toko, hasil_edit)       # remark yang baru diketik jangan hilang saat grid dibangun ulang
         status_baru = _shared.STATUS_DMS if klik_dms else _shared.STATUS_BASIS
         _STATUS_BOLEH_DMS = _BOLEH_DMS if klik_dms else _BOLEH_BASIS
         segar = _shared.sb_baca_status_id(pasangan_pilih)         # verifikasi ULANG saat klik, tanpa cache
@@ -1025,6 +1042,7 @@ def tab_noo():
 
     # Bulk Generate ID
     if tombol_generate:
+        simpan_remark_tertunda(ss.df_toko, hasil_edit)       # remark yang baru diketik jangan hilang saat grid dibangun ulang
         baris_dipilih = hasil_edit[hasil_edit["Pilih"] == True].index.tolist()
         # baris berstatus final (DMS Done / DMS & Basis Done) terkunci -> dilewati
         baris_final = [i for i in baris_dipilih if ss.df_toko.loc[i, "Validasi"] in _shared.STATUS_TERKUNCI]

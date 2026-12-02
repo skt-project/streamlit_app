@@ -553,6 +553,10 @@ def do_signup(username, email, password, tagging=None, spv=False) -> str:
             if not spv:
                 raise ValueError("Kode ini sudah terdaftar. Hanya SPV yang dapat mendaftarkan akun ke-2.")
             status = STATUS_PENDING
+        elif spv:
+            # User menjawab "Are you SPV? Yes" tetapi belum ada akun lain untuk kode ini (akun pertama): akun langsung aktif,
+            # tetapi rolenya TETAP SPV, bukan Admin Distributor.
+            tagging = TAGGING_SPV
     elif _cari_user(username=username):                  # akun yang dibuat admin / RSA / BD: username tetap unik
         raise ValueError("Username sudah dipakai.")
     if _email_sudah_dipakai(email) and not email_ganda_boleh(email, username):
