@@ -109,6 +109,12 @@ CUSTOMER_CODE_OVERRIDES = {
 # Kunci = awalan Customer Store Code / Customer Branch Code (DST...).
 # Hasilnya otomatis ikut aturan split brand (SKU berawalan G -> file G2G,
 # selain itu -> NXP_BB), jadi G2G dan NXP_BB bisa di-download sekaligus.
+# Urutan pengambilan kode untuk tiap baris:
+#   1) identifier terakhir di atas (G2G -> "G2G-223")
+#   2) kalau tidak ada: teks setelah pemisah terakhir di bawah, untuk NXP / BB
+#      "NEXTPRIME ACNE CARE FACIAL WASH 100 GR / NJM102001" -> "NJM102001"
+#   3) kalau dua-duanya tidak ada: Customer SKU Code lama dibiarkan.
+SKU_CODE_FALLBACK_SEPARATOR = "/"
 SKU_CODE_FROM_NAME_BY_DST: Dict[str, str] = {
     "DST185": "G2G-",
     # "DST999": "NJM-",   # contoh kasus lain
@@ -1241,8 +1247,15 @@ def intelligent_mapping(
             if not is_hit:
                 continue
             pos = names[i].upper().rfind(ident)
-            if pos >= 0:  # identifier tidak ketemu -> SKU Code lama dibiarkan
+            if pos >= 0:  # 1) identifier ketemu (mis. "G2G-223")
                 codes[i] = names[i][pos:].strip()
+                continue
+            sep = names[i].rfind(SKU_CODE_FALLBACK_SEPARATOR)
+            if sep >= 0:  # 2) NXP/BB: teks setelah "/" terakhir (mis. "NJM102001")
+                tail = names[i][sep + 1:].strip()
+                if tail:
+                    codes[i] = tail
+            # 3) tidak ada keduanya -> SKU Code lama dibiarkan
     out["Customer SKU Code"] = pd.Series(codes, index=out.index, dtype="string")
 
     out = force_text_columns(out[MASTER_SCHEMA])
@@ -1747,7 +1760,7 @@ def _load_sheet_df(
 
 # Bump when the mapping/cleaning logic changes: invalidates jobs cached in a
 # running session (a hot-reloaded app would otherwise keep serving old results).
-_JOB_LOGIC_VERSION = 5
+_JOB_LOGIC_VERSION = 6
 
 
 def _pick_scope(job_key: str) -> str:
