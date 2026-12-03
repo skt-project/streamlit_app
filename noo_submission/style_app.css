@@ -804,6 +804,18 @@ body div[data-baseweb="popover"] li * {
     overflow: visible !important;
     text-overflow: clip !important;
 }
+/* Nama opsi lebih panjang dari menu -> daftar bisa digeser HORIZONTAL (scroll kiri-kanan), bukan terpotong.
+   Opsi selebar teksnya sendiri (minimal selebar menu); wadah daftar yang menggulir. */
+body div[data-baseweb="popover"] ul[role="listbox"],
+body div[data-baseweb="popover"] [data-testid="stSelectboxVirtualDropdown"] {
+    overflow-x: auto !important;
+    overflow-y: auto !important;
+}
+body div[data-baseweb="popover"] [role="option"] {
+    width: max-content !important;
+    min-width: 100% !important;
+    padding-right: 16px !important;
+}
 
 /* ---------- MENU PENGGUNA (kanan atas): nama + peran, popover dengan menu ---------- */
 [class*="st-key-user_profil"] { right: 150px !important; overflow: visible !important; }
