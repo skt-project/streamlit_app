@@ -527,6 +527,10 @@ def terapkan_similarity(baris_spv, region_noo=()):
                 hit = (hit[0], f"{hit[1]} ({fuzz.token_set_ratio(n_noo, n_mst):.0f}%)") + tuple(hit[2:])
         if not hit and master_b is not None:                       # 2) fallback fuzzy (hanya di region distributor baris ini)
             hit = cari_kemiripan(b["nama"], b["alamat"], b["kota_efektif"], master_b, rg)
+        if not hit and master is not None and master_b is not master:    # 3) fallback: nama >= 90% di LUAR Region distributor
+            hit = cari_kemiripan(b["nama"], b["alamat"], b["kota_efektif"], master, rg, nama_min=AMBANG_NAMA_SAJA)
+            if hit:
+                hit = tuple(hit[:3]) + (f"{str(hit[3]).strip()} ⚠ outside Region".strip(),) + tuple(hit[4:])
         if hit:
             b["similarity_kode"], b["similarity_nama"], b["similarity_alamat"], b["similarity_region"] = hit[:4]
             b["similarity_distri"] = _teks_distributor(hit[4] if len(hit) > 4 else (), b.get("brand", ""))
@@ -535,7 +539,7 @@ def terapkan_similarity(baris_spv, region_noo=()):
             b["similarity_kode"] = b["similarity_nama"] = b["similarity_alamat"] = b["similarity_region"] = ""
             b["similarity_distri"] = b["similarity_kota"] = ""
 
-VERSI_SIMILARITY = 4     # naikkan setiap logika Similarity berubah, supaya hasil lama di sesi tidak dipakai lagi tanpa harus klik Refresh
+VERSI_SIMILARITY = 5    # naikkan setiap logika Similarity berubah, supaya hasil lama di sesi tidak dipakai lagi tanpa harus klik Refresh
 
 def isi_similarity_spv(baris, region_noo):
     ss    = st.session_state
