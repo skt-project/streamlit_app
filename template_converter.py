@@ -120,6 +120,11 @@ SKU_CODE_FROM_NAME_BY_DST: Dict[str, str] = {
     # "DST999": "NJM-",   # contoh kasus lain
 }
 
+# Kode DST yang brand file outputnya ditentukan dari huruf pertama CUSTOMER SKU NAME
+# (bukan SKU Code): "G..." -> G2G, "N..." (NEXTPRIME) dan lainnya -> NXP_BB.
+# Kasus lain yang sama: cukup tambahkan kodenya di sini, mis. ("DST227", "DST999").
+SKU_LABEL_FROM_NAME_DST: Tuple[str, ...] = ("DST227",)
+
 STORE_CODE_FROM_NAME_DIST ="CV SUKSES SEHATI SELARAS - BAU BAU"  
 STORE_CODE_FROM_NAME_PREFIX = "DST356-"  
 # Store code = static Customer Branch Code (e.g. DST305) + the text before the
@@ -1436,9 +1441,22 @@ def split_by_sku_prefix(df: pd.DataFrame, default_label: str) -> Dict[str, pd.Da
     Blank SKU rows stay under ``default_label``. If every row ends up there,
     the result is just ``{default_label: df}`` (old behaviour).
     """
-    labels = series_as_text(df["Customer SKU Code"]).map(
-        lambda c: _sku_label(c, default_label)
-    ).astype(object)
+    codes = series_as_text(df["Customer SKU Code"]).tolist()
+    names = series_as_text(df["Customer SKU Name"]).tolist()
+    stores = series_as_text(df["Customer Store Code"]).str.upper().tolist()
+    branches = series_as_text(df["Customer Branch Code"]).str.upper().tolist()
+    labels = pd.Series(
+        [
+            # DST di SKU_LABEL_FROM_NAME_DST: huruf pertama Customer SKU Name yang
+            # menentukan brand (G -> G2G, selain itu NEXTPRIME/NXP_BB).
+            _sku_label(
+                name if any(s.startswith(d) or b.startswith(d) for d in SKU_LABEL_FROM_NAME_DST) else code,
+                default_label,
+            )
+            for code, name, s, b in zip(codes, names, stores, branches)
+        ],
+        index=df.index, dtype=object,
+    )
     if (labels == default_label).all():
         return {default_label: df}
     groups: Dict[str, pd.DataFrame] = {}
