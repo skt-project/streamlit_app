@@ -1,5 +1,6 @@
 import contextlib
 import datetime
+import io
 import time
 import json
 import math
@@ -844,15 +845,16 @@ def tab_noo():
         "ref":    lambda c: c.text_input("Reference ID", key="f_ref", placeholder="Customer Store Code...", on_change=reset_halaman_data),
     }
     _tampil = [k for k, _ in NOO_FILTER_DAFTAR if vis.get(k)]
-    _baris = [_tampil[i:i + 6] for i in range(0, len(_tampil), 6)] or [[]]
+    _per = 7        # 7 filter per baris (default: Date from/to, Region, Distributor, Brand, Status, Area -> satu baris)
+    _baris = [_tampil[i:i + _per] for i in range(0, len(_tampil), _per)] or [[]]
+    _lebar = {**LEBAR_FILTER, "distri": 1.9}      # Distributor sedikit lebih lebar, tapi tetap ringkas supaya Area muat satu baris
     for i, chunk in enumerate(_baris):
         terakhir = i == len(_baris) - 1
-        # lebar kolom per filter: Distributor lebih lebar supaya nama panjang terbaca (popup dropdown selebar kotaknya)
-        cols = st.columns([LEBAR_FILTER.get(k, 1) for k in chunk] + [1] * (6 - len(chunk)) + [1.1], vertical_alignment="bottom")
+        cols = st.columns([_lebar.get(k, 1) for k in chunk] + [1] * (_per - len(chunk)) + [1.1], vertical_alignment="bottom")
         for c, k in zip(cols, chunk):
             _w[k](c)
         if terakhir:
-            with cols[6]:
+            with cols[_per]:
                 link_more_filters("noo_filter_vis", NOO_FILTER_DAFTAR, NOO_FILTER_AWAL, "noo_vis", "noo_more_btn")
     tgl_dari   = ss.get("f_tgl_awal", tgl_awal)
     tgl_sampai = ss.get("f_tgl_akhir", hari_ini)
@@ -968,7 +970,7 @@ def tab_noo():
         dict(name="Customer Store Code", label="Customer Store Code", kind="text",    width=190),
         dict(name="Customer Store Name", label="Customer Store Name", kind="ro",      width=180),
         dict(name="City",                label="City",                kind="select",  width=150, options=[""] + CITY),
-        dict(name="Store Address",       label="Store Address",       kind="text",    width=200),
+        dict(name="Store Address",       label="Store Address",       kind="text",    width=200, free=True),   # tetap bisa diedit di semua status (termasuk DMS Done / DMS & Basis Done)
         dict(name="Longitude",           label="Longitude",           kind="number",  width=110),
         dict(name="Latitude",            label="Latitude",            kind="number",  width=110),
         dict(name="Store Type",          label="Store Type",          kind="select",  width=140, options=opsi_jenis),
@@ -1261,7 +1263,7 @@ def tab_noo():
     # semula (pengaman server, selain input yang sudah dinonaktifkan di grid).
     baris_kunci = [i for i in hasil_edit.index if validasi_lama.get(i) in _shared.STATUS_TERKUNCI]
     if baris_kunci:
-        for c in [c for c in KOLOM_EDIT if c in hasil_edit.columns and c not in ("Validasi", "Remark")]:   # Remark tetap bisa diedit
+        for c in [c for c in KOLOM_EDIT if c in hasil_edit.columns and c not in ("Validasi", "Remark", "Store Address")]:   # Remark & Store Address tetap bisa diedit
             hasil_edit.loc[baris_kunci, c] = ss.df_toko.loc[baris_kunci, c]
     # Baris yang sudah DMS Done / DMS & Basis Done BOLEH kembali ke Existing (Store ID dipertahankan), tapi tidak boleh
     # kembali ke Generate ID / Need Review (ID-nya sudah dipakai di DMS).
@@ -1947,6 +1949,183 @@ def _tab_sku():
              warna={"Done": "background-color:#dcfce7;color:#166534",
                     "Not Yet": "background-color:#fee2e2;color:#b91c1c"})
 
+# ═══════════════════════════════════════
+# TAB: HELPER STORE BASIS (Store Validation)
+# Toko berstatus DMS Done / Generate ID / Existing di INPUT_NOO yang BELUM ada di master store basis (BigQuery).
+# province.xlsx dibaca lewat path relatif ke file ini, jadi aman dipakai langsung di GitHub / Streamlit Cloud.
+# ═══════════════════════════════════════
+_SBH_FILE_PROVINCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "province.xlsx")
+_SBH_STATUS = ("DMS Done", "Generate ID", "Existing")
+_SBH_STATUS_LABEL = " / ".join(_SBH_STATUS)
+# Kolom output (urutan tabel) -> kemungkinan nama kolom di INPUT_NOO (dibandingkan tanpa spasi/_/huruf besar).
+_SBH_SUMBER = {
+    "Date":                ["generated_at", "Generated At"],
+    "Store ID":            ["Store ID", "store_id", "cust_id", "Cust ID"],
+    "Store Name":          ["Store Name", "store_name"],
+    "Channel":             ["Customer Category", "Channel"],
+    "Store Type":          ["Customer Classification", "Store Type"],
+    "Customer Type":       ["Customer Type", "Store Type"],
+    "Province":            None,   # lookup dari City
+    "City":                ["City", "city"],
+    "Store Address":       ["Store Address", "store_address", "Address"],
+    "SPV":                 ["SPV G2G", "spv_g2g", "SPV"],
+    "SE":                  ["SE G2G", "SE/KAE", "SE"],
+    "Customer Store Code": ["Reference ID", "reference_id", "Customer Store Code", "customer_store_code"],
+}
+_SBH_KOLOM = list(_SBH_SUMBER)
+
+def _sbh_norm(s) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(s).lower())
+
+def _sbh_kota_key(s) -> str:
+    """'Kota Bandung' / 'Kab. Bandung' / 'BANDUNG' -> 'bandung' (supaya lookup tidak gagal karena awalan)."""
+    k = re.sub(r"^(kota administrasi|kota adm\.?|kabupaten|kab\.?|kota)\s+", "", str(s).strip().lower())
+    return re.sub(r"[^a-z0-9]", "", k)
+
+@st.cache_data(show_spinner=False)
+def _sbh_peta_province() -> dict:
+    df = pd.read_excel(_SBH_FILE_PROVINCE, sheet_name=0, dtype=str)
+    df.columns = [str(c).strip() for c in df.columns]
+    peta = {}
+    for kota, prov in zip(df["City"].fillna(""), df["Province"].fillna("")):
+        peta.setdefault(_sbh_kota_key(kota), prov.strip())
+        peta.setdefault(_sbh_norm(kota), prov.strip())
+    return peta
+
+def _sbh_cari_province(kota) -> str:
+    peta = _sbh_peta_province()
+    return peta.get(_sbh_norm(kota)) or peta.get(_sbh_kota_key(kota)) or ""
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _sbh_ambil_data() -> pd.DataFrame:
+    """Semua baris INPUT_NOO dengan tagging DMS Done / Generate ID / Existing (dipaginasi 1000 baris per request)."""
+    hasil, start, step = [], 0, 1000
+    while True:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/{TABLE_SUBMIT_NOO}",
+            headers={**_SB_HEADERS, "Prefer": "", "Range-Unit": "items", "Range": f"{start}-{start + step - 1}"},
+            params={"select": "*", "tagging": "in.(" + ",".join(f'"{s}"' for s in _SBH_STATUS) + ")",
+                    "order": "created_at.desc"}, timeout=30)
+        if r.status_code == 416:
+            break
+        r.raise_for_status()
+        batch = r.json()
+        hasil += batch
+        if len(batch) < step:
+            break
+        start += step
+    return pd.DataFrame(hasil)
+
+def _sbh_cari_kolom(df: pd.DataFrame, kandidat: list):
+    peta = {_sbh_norm(c): c for c in df.columns}
+    for k in kandidat:
+        if _sbh_norm(k) in peta:
+            return peta[_sbh_norm(k)]
+    return None
+
+def _sbh_siapkan(df_raw: pd.DataFrame):
+    """Ubah baris INPUT_NOO -> tabel Helper Store Basis. Return (df, daftar kolom sumber yang tidak ditemukan)."""
+    out, hilang = pd.DataFrame(index=df_raw.index), []
+    for tujuan, kandidat in _SBH_SUMBER.items():
+        if kandidat is None:
+            continue
+        c = _sbh_cari_kolom(df_raw, kandidat)
+        if c is None:
+            out[tujuan] = ""
+            hilang.append(tujuan)
+        else:
+            out[tujuan] = df_raw[c].fillna("").astype(str).str.strip()
+    tgl = pd.to_datetime(out["Date"], errors="coerce", utc=True)
+    try:
+        tgl = tgl.dt.tz_convert(ZONA_WAKTU)
+    except Exception:
+        pass
+    out["Date"] = tgl.dt.strftime("%Y-%m-%d").fillna("")
+    out["Province"] = out["City"].map(_sbh_cari_province)
+    # Area / Region = lookup dari distributor (sama seperti Store Validation): 6 karakter awal Customer Store Code
+    # -> Distributor Mapping kol. H -> nama distributor -> Area (kol. F) & Region (kol. J).
+    try:
+        kode_distri = muat_distri_code_map()
+    except Exception:
+        kode_distri = {}
+    def _distri(kode):
+        info = kode_distri.get(str(kode).strip()[:6].upper())
+        return str(info.get("distributor", "")).strip() if isinstance(info, dict) else ""
+    distri = out["Customer Store Code"].map(_distri)
+    out["Distributor"] = distri
+    out["Area"] = distri.map(_shared.area_grup)
+    out["Region"] = distri.map(_shared.region_grup)
+    return out[_SBH_KOLOM + ["Distributor", "Area", "Region"]], hilang
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _sbh_cek_master(ids: tuple, kode: tuple):
+    """Return (Store ID yang sudah di master, Customer Store Code yang sudah di master, gagal?)."""
+    try:
+        ada_id = {x for x in _shared.get_id() if x in set(ids)}
+    except Exception:
+        return set(), set(), True
+    ada_kode, gagal = _shared.bq_cari_duplikat_kode(list(kode))
+    return ada_id, set(ada_kode), bool(gagal)
+
+def _tab_helper_store_basis():
+    c1, _ = st.columns([1.2, 8])
+    if c1.button(":material/refresh: Refresh", type="primary", key="sbh_refresh", width="stretch"):
+        _sbh_ambil_data.clear(); _sbh_cek_master.clear()
+
+    try:
+        raw = _sbh_ambil_data()
+    except Exception as e:
+        st.error(f"Failed to load INPUT_NOO from Supabase: {e}"); return
+    if raw.empty:
+        st.info(f"No rows with tagging = {_SBH_STATUS_LABEL}."); return
+
+    df, hilang = _sbh_siapkan(raw)
+    if hilang:
+        st.warning("Column(s) not found in INPUT_NOO, left blank: " + ", ".join(hilang))
+
+    ids  = tuple(sorted({x.upper() for x in df["Store ID"] if x and x != "-"}))
+    kode = tuple(sorted({x.upper() for x in df["Customer Store Code"] if x}))
+    ada_id, ada_kode, gagal = _sbh_cek_master(ids, kode)
+    if gagal:
+        st.error("Could not read master store basis from BigQuery — showing nothing to avoid false results."); return
+
+    di_master = df["Store ID"].str.upper().isin(ada_id) | df["Customer Store Code"].str.upper().isin(ada_kode)
+    df = df[~di_master].sort_values("Date", ascending=False).reset_index(drop=True)
+
+    st.markdown(f'<div class="teks-showing">{len(df):,} store(s) with status {_SBH_STATUS_LABEL} not yet in master '
+                f'store basis (of {len(raw):,} rows)</div>', unsafe_allow_html=True)
+    if df.empty:
+        st.success("All these stores already exist in master store basis."); return
+
+    f1, f2, f3, _ = st.columns([1.5, 1.5, 2.5, 4])
+    f_region = f1.selectbox("Region", ["All regions"] + _shared.daftar_region(), key="sbh_f_region")
+    f_area   = f2.selectbox("Area", ["All areas"] + _shared.daftar_area(), key="sbh_f_area")
+    if f_region != "All regions":
+        df = df[df["Region"] == f_region]
+    if f_area != "All areas":
+        df = df[df["Area"] == f_area]
+    # pilihan distributor menyempit mengikuti Region / Area yang dipilih (hanya distributor yang punya toko di tabel)
+    opsi = sorted({d for d in df["Distributor"] if d})
+    if st.session_state.get("sbh_f_distri", "All distributors") not in ["All distributors"] + opsi:
+        st.session_state["sbh_f_distri"] = "All distributors"
+    f_distri = f3.selectbox("Distributor", ["All distributors"] + opsi, key="sbh_f_distri")
+    if f_distri != "All distributors":
+        df = df[df["Distributor"] == f_distri]
+    df = df.reset_index(drop=True)
+    st.caption(f"Showing {len(df):,} record(s)")
+
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as w:
+        df.to_excel(w, index=False, sheet_name="Helper Store Basis")
+        from openpyxl.styles import Font, Border, Alignment
+        ws = w.sheets["Helper Store Basis"]
+        for c in ws[1]:          # header polos: tanpa bold & garis (default pandas = bold + border)
+            c.font, c.border, c.alignment = Font(bold=False), Border(), Alignment(horizontal="left")
+    st.download_button(":material/download: Download", buf.getvalue(),
+                       f"helper_store_basis_{datetime.datetime.now():%Y%m%d_%H%M%S}.xlsx", key="sbh_dl",
+                       type="primary", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.dataframe(df, hide_index=True, width="stretch")
+
 def halaman_validasi_toko():
     ss = st.session_state
     st.markdown(komponen.html_header("Store Validation", "Review and update store details before submission."),
@@ -1954,20 +2133,19 @@ def halaman_validasi_toko():
     _pertahankan(KUNCI_SKU if ss.tab_validasi == "noo" else KUNCI_NOO if ss.tab_validasi == "sku" else KUNCI_SKU + KUNCI_NOO)
 
     n = len(ss.sku_pending)
-    c1, c2, c3, _ = st.columns([0.8, 1.8, 1.5, 7])
+    c1, c2, c3, _ = st.columns([0.8, 1.8, 2.2, 6.5])
     c1.button("NOO", key="pill_noo", width="stretch", on_click=_pilih_tab, args=("noo",),
               type="primary" if ss.tab_validasi == "noo" else "secondary")
     c2.button("SKU Mapping" + (f"  ● {n}" if n else ""), key="pill_sku", width="stretch",
               on_click=_pilih_tab, args=("sku",),
               type="primary" if ss.tab_validasi == "sku" else "secondary")
-    c3.button("Store Basis", key="pill_basis", width="stretch", on_click=_pilih_tab, args=("basis",),
+    c3.button("Helper Store Basis", key="pill_basis", width="stretch", on_click=_pilih_tab, args=("basis",),
               type="primary" if ss.tab_validasi == "basis" else "secondary")
 
     if ss.tab_validasi == "noo":
         tab_noo()
     elif ss.tab_validasi == "basis":
-        from store_basis import tab_store_basis
-        tab_store_basis()
+        _tab_helper_store_basis()
     else:
         _tab_sku()
 # ═══════════════════════════════════════
