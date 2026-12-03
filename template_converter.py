@@ -334,6 +334,19 @@ _SWAP_MAJORITY_MIN_SHARE = 0.50   # swapped month:   >= 50% of rows ...
 _SWAP_MAJORITY_MIN_COUNT = 3      # ... and at least 3 rows
 
 
+# Dates in an upload are expected to fall in this month or the previous N months
+# (up to today). Used to spot day/month swaps: a date outside this window whose
+# swapped reading is inside it gets corrected. Raise N if users upload older data.
+_PLAUSIBLE_MONTHS_BACK = 1
+
+
+def _plausible_date_window() -> Tuple[date, date]:
+    """(first day of N months ago, today)."""
+    today = date.today()
+    month_index = today.year * 12 + (today.month - 1) - _PLAUSIBLE_MONTHS_BACK
+    return date(month_index // 12, month_index % 12 + 1, 1), today
+
+
 def _extract_ymd(value) -> Optional[Tuple[int, int, int]]:
     m = _ISO_LIKE_DATE_RE.match(as_text(value))
     return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
@@ -407,11 +420,25 @@ def _resolve_iso_dates(
                 continue
         elif kind == "ambiguous" and fix_swapped:
             cnt_a = slot_month.get((y, a), 0)   # a as written month
-            cnt_b = slot_day.get((y, b), 0)     # b as written day
+            # b is the "real" month if it shows up as a day in swapped rows AND as
+            # a month in correctly written rows (e.g. 2026-11-25 next to 2026-03-11).
+            cnt_b = slot_day.get((y, b), 0) + slot_month.get((y, b), 0)
             do_swap = (
-                cnt_a <= max(1, _SWAP_MINORITY_MAX_SHARE * readable)
+                (cnt_a <= max(1, _SWAP_MINORITY_MAX_SHARE * readable) or cnt_a < cnt_b)
                 and cnt_b >= max(_SWAP_MAJORITY_MIN_COUNT, _SWAP_MAJORITY_MIN_SHARE * readable)
             )
+            # Today's date wins over the heuristic above: an upload normally holds
+            # dates from this month / last month. If the date as written falls
+            # outside that window but its day/month-swapped reading falls inside,
+            # it is a swap (2026-05-11 uploaded in Dec 2026 -> 2026-11-05).
+            # If the as-written date is already in the window, keep it.
+            window_lo, window_hi = _plausible_date_window()
+            as_written_ok = window_lo <= date(y, a, b) <= window_hi
+            swapped_ok = window_lo <= date(y, b, a) <= window_hi
+            if as_written_ok:
+                do_swap = False
+            elif swapped_ok:
+                do_swap = True
         month, day = (b, a) if do_swap else (a, b)
         result = f"{y:04d}-{month:02d}-{day:02d}"
         out.append(result)
@@ -1760,7 +1787,7 @@ def _load_sheet_df(
 
 # Bump when the mapping/cleaning logic changes: invalidates jobs cached in a
 # running session (a hot-reloaded app would otherwise keep serving old results).
-_JOB_LOGIC_VERSION = 6
+_JOB_LOGIC_VERSION = 8
 
 
 def _pick_scope(job_key: str) -> str:
