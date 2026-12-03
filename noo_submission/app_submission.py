@@ -1814,11 +1814,22 @@ def _isi_store_id_otomatis(kandidat):
             opsi = _opsi_store_id(distributor, region)
         except Exception:
             continue
-        for label in opsi:
-            if _id_dari_label(label).upper() == str(kode).strip().upper():
-                ss[f"spv_sid_{k}"] = label
-                ss.setdefault("spv_sid_aktif", set()).add(k)
-                break
+        target = str(kode).strip().upper()
+        label_ok = next((l for l in opsi if _id_dari_label(l).upper() == target), None)
+        if label_ok is None:
+            # Kode dari Similarity di luar Region distributor (tidak ada di dropdown): ambil dari seluruh master
+            # dan tambahkan sebagai opsi ekstra baris ini supaya tetap terisi.
+            try:
+                m = _master_ternormalisasi()
+                hit = m[m["Cust ID"].astype(str).str.strip().str.upper() == target]
+                if not hit.empty:
+                    label_ok = f'{str(hit.iloc[0]["Cust ID"]).strip()}{PEMISAH_LABEL_SID}{str(hit.iloc[0]["Store Name"]).strip()}'
+                    ss[f"spv_extra_{k}"] = label_ok
+            except Exception:
+                pass
+        if label_ok is not None:
+            ss[f"spv_sid_{k}"] = label_ok
+            ss.setdefault("spv_sid_aktif", set()).add(k)
 
 def _tagging_dari_jenis(jenis: str) -> str:
     return STATUS_REVIEW if jenis == "NOO" else jenis
@@ -1938,6 +1949,9 @@ def _baris_spv(b):
                 opsi_sid = _opsi_store_id(b["distributor"], tuple(b.get("region_noo") or ()))
             except Exception:
                 opsi_sid = ()
+            _extra = ss.get(f"spv_extra_{k}")
+            if _extra and _extra not in opsi_sid:
+                opsi_sid = tuple(opsi_sid) + (_extra,)       # hasil Auto-fill di luar Region
             ss[f"spv_opsi_{k}"] = opsi_sid
             if opsi_sid:
                 store_id = _id_dari_label(c_sid.selectbox(
