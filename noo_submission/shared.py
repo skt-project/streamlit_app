@@ -284,7 +284,7 @@ CITY = [
     "Bolaang Mongondow Selatan","Bolaang Mongondow Timur","Bolaang Mongondow Utara",
     "Kepulauan Sangihe","Kep. Siau Tagulandang Biaro","Kepulauan Talaud","Minahasa",
     "Minahasa Selatan","Minahasa Tenggara","Minahasa Utara","Kota Bitung","Kota Kotamobagu",
-    "Kota Manado","Kota Tomohon","Buru","Buru Selatan","Kepulauan Aru","Maluku Barat Daya",
+    "Manado","Kota Tomohon","Buru","Buru Selatan","Kepulauan Aru","Maluku Barat Daya",
     "Maluku Tengah","Maluku Tenggara","Maluku Tenggara Barat","Seram Bagian Barat",
     "Seram Bagian Timur","Kota Ambon","Kota Tual","Halmahera Barat","Halmahera Tengah",
     "Halmahera Utara","Halmahera Selatan","Kepulauan Sula","Halmahera Timur","Pulau Morotai",

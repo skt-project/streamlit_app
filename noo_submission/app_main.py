@@ -1951,18 +1951,23 @@ def halaman_validasi_toko():
     ss = st.session_state
     st.markdown(komponen.html_header("Store Validation", "Review and update store details before submission."),
                 unsafe_allow_html=True)
-    _pertahankan(KUNCI_SKU if ss.tab_validasi == "noo" else KUNCI_NOO)
+    _pertahankan(KUNCI_SKU if ss.tab_validasi == "noo" else KUNCI_NOO if ss.tab_validasi == "sku" else KUNCI_SKU + KUNCI_NOO)
 
     n = len(ss.sku_pending)
-    c1, c2, _ = st.columns([0.8, 1.8, 8])
+    c1, c2, c3, _ = st.columns([0.8, 1.8, 1.5, 7])
     c1.button("NOO", key="pill_noo", width="stretch", on_click=_pilih_tab, args=("noo",),
               type="primary" if ss.tab_validasi == "noo" else "secondary")
     c2.button("SKU Mapping" + (f"  ● {n}" if n else ""), key="pill_sku", width="stretch",
               on_click=_pilih_tab, args=("sku",),
               type="primary" if ss.tab_validasi == "sku" else "secondary")
+    c3.button("Store Basis", key="pill_basis", width="stretch", on_click=_pilih_tab, args=("basis",),
+              type="primary" if ss.tab_validasi == "basis" else "secondary")
 
     if ss.tab_validasi == "noo":
         tab_noo()
+    elif ss.tab_validasi == "basis":
+        from store_basis import tab_store_basis
+        tab_store_basis()
     else:
         _tab_sku()
 # ═══════════════════════════════════════
