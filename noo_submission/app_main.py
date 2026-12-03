@@ -555,6 +555,21 @@ def simpan_perubahan():
     with _ukur_ke(wsave, "periksa_ulang_id (baca ulang sheet + Supabase)"):
         ganti_id = periksa_ulang_id(df)       # ID yang ternyata sudah dipakai di sheet / Supabase -> dibuat ulang
 
+    # Toko G2G (12) sudah punya Store ID -> baris NXP/BB (17) Existing dengan Customer Store Code sama & Store ID kosong
+    # (menunggu generate G2G) langsung diisi Store ID yang sama, lalu ikut tersimpan.
+    if "Customer Code" in df.columns:
+        _cc   = df["Customer Code"].astype(str).str.strip().str[:2]
+        _kode = df["Customer Store Code"].astype(str).str.strip().str.upper()
+        _sid  = df["Store ID"].astype(str).str.strip()
+        _g2g  = df.index[(_cc == "12") & (df["Validasi"] == STATUS_VALID) & ~_sid.isin(["", "-", "nan", "None"]) & (_kode != "")]
+        _peta = {}
+        for i in _g2g:
+            _peta.setdefault(_kode[i], _sid[i])
+        for i in df.index[(_cc == "17") & (df["Validasi"] == "Existing") & _sid.isin(["", "-", "nan", "None"])]:
+            if _kode[i] in _peta:
+                df.loc[i, "Store ID"] = _peta[_kode[i]]
+                ss.baris_kotor.add(i)
+
     baris_target = set(ss.baris_kotor) | set(ss.baris_perlu_push)
     gagal_kunci  = []
     untuk_sheet  = []     # baris yang Store ID-nya di-generate -> disalin ke Google Sheet (kolom Generate ID + generated_at)
