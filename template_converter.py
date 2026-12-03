@@ -96,7 +96,12 @@ CUSTOMER_CODE_OVERRIDES = {
     ("CV SUKSES SEHATI SELARAS - BAU BAU", "17"): "17SSS",
 }
 
-STORE_CODE_FROM_NAME_DIST = "CV SUKSES SEHATI SELARAS - BAU BAU"  
+# Rows whose store/branch code starts with this prefix get Customer SKU Code
+# overwritten from the tail of Customer SKU Name, starting at the last identifier.
+SKU_FROM_NAME_STORE_PREFIX = "DST185"
+SKU_FROM_NAME_IDENTIFIER = "G2G-"
+
+STORE_CODE_FROM_NAME_DIST ="CV SUKSES SEHATI SELARAS - BAU BAU"  
 STORE_CODE_FROM_NAME_PREFIX = "DST356-"  
 # Store code = static Customer Branch Code (e.g. DST305) + the text before the
 # first "-" in Customer Store Name ("R3178 - SAGA BEAUTY" -> "DST305R3178").
@@ -1200,6 +1205,30 @@ def intelligent_mapping(
         effective_mapping["Customer Store Code"] = (
             f"PREFIXED({branch_code_prefix}){original_store_code_col}"
         )
+
+    # Hapus tanda petik tunggal (') dari Customer Store Code, mis. DST185'0001240 -> DST1850001240
+    out["Customer Store Code"] = series_as_text(out["Customer Store Code"]).str.replace(
+        "'", "", regex=False
+    ).str.replace("’", "", regex=False)
+
+    # Khusus DST185: Customer SKU Code ditimpa dari akhir Customer SKU Name,
+    # mulai dari identifier "G2G-" terakhir sampai habis.
+    # "G2G PDRN 5% ... 30 GR / G2G-223" -> "G2G-223"
+    is_dst185 = (
+        series_as_text(out["Customer Store Code"]).str.upper().str.startswith(SKU_FROM_NAME_STORE_PREFIX)
+        | series_as_text(out["Customer Branch Code"]).str.upper().str.startswith(SKU_FROM_NAME_STORE_PREFIX)
+    )
+    if is_dst185.any():
+        def _sku_from_name(code: str, name: str) -> str:
+            pos = name.upper().rfind(SKU_FROM_NAME_IDENTIFIER)
+            return name[pos:].strip() if pos >= 0 else code  # tidak ada G2G- -> biarkan
+
+        codes = series_as_text(out["Customer SKU Code"])
+        names = series_as_text(out["Customer SKU Name"])
+        out["Customer SKU Code"] = [
+            _sku_from_name(c, n) if hit else c
+            for c, n, hit in zip(codes, names, is_dst185)
+        ]
 
     out = force_text_columns(out[MASTER_SCHEMA])
     return out, effective_mapping, failed_columns
