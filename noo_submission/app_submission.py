@@ -2511,6 +2511,12 @@ def cari_duplikat_noo_per_brand(df: pd.DataFrame):
                     sid = str(x.get("Store ID") or "").strip()
                     if sid and sid != "-":                                        # yang kosong / "-" (belum digenerate) dilewati
                         id_sb[i] = sid; break
+    # 1b) Dalam batch yang sama: baris NXP/BB (17) yang kodenya sama dengan baris G2G (12) di batch ini. Baris G2G belum
+    # masuk Supabase saat pengecekan, jadi tidak terdeteksi di langkah 1 -> tetap dianggap Existing (Store ID belum ada).
+    kode_g2g_batch = {kode[i].upper() for i in df.index if brand[i] == "12" and kode[i]}
+    for i in df.index:
+        if brand[i] == "17" and kode[i] and kode[i].upper() in kode_g2g_batch:
+            dup_sb.add(i)
     # 2) Master basis BigQuery, kolom referensi G2G ID (reference_id_g2g), untuk SEMUA brand (G2G dan NXP/BB).
     dup_master, id_master = set(), {}
     semua_kode = [kode[i] for i in df.index if kode[i]]
