@@ -1505,6 +1505,27 @@ def apply_split_customer_code(
     return frame
 
 
+# Brand sheets whose rows are re-labelled by SKU prefix (G -> G2G, others -> NXP_BB).
+# Other brands (SKINTIFIC, TIMEPHORIA, FACERINNA) keep the brand picked by the user.
+_SKU_SPLIT_BRANDS = ("G2G", "NEXTPRIME", "BODIBREZE")
+
+
+def split_job_frames(
+    job: Dict, dist: str, static_code: str
+) -> List[Tuple[str, pd.DataFrame]]:
+    """(label, frame) list for one converted brand/sheet job. G2G/NEXTPRIME/BODIBREZE
+    sheets are split by Customer SKU Code prefix; any other brand stays as picked."""
+    if job["brand"] not in _SKU_SPLIT_BRANDS:
+        return [(job["brand"], job["mapped"])]
+    groups = split_by_sku_prefix(job["mapped"], job["brand"])
+    out: List[Tuple[str, pd.DataFrame]] = []
+    for label, frame in groups.items():
+        if len(groups) > 1:
+            frame = apply_split_customer_code(frame, label, dist, static_code)
+        out.append((label, frame))
+    return out
+
+
 def render_split_downloads(
     df: pd.DataFrame, dist: str, brand: str, key_prefix: str, static_code: str = ""
 ) -> None:
@@ -1831,7 +1852,7 @@ def _load_sheet_df(
 
 # Bump when the mapping/cleaning logic changes: invalidates jobs cached in a
 # running session (a hot-reloaded app would otherwise keep serving old results).
-_JOB_LOGIC_VERSION = 9
+_JOB_LOGIC_VERSION = 10
 
 
 def _pick_scope(job_key: str) -> str:
@@ -2060,7 +2081,8 @@ def _collect_output_frames(dist: str, cfg: Dict, metas: List[Dict]) -> List[Tupl
                 items.append((m["name"], label, frame))
         else:
             for j in m["jobs"]:
-                items.append((m["name"], j["brand"], j["mapped"]))
+                for label, frame in split_job_frames(j, dist, static_code):
+                    items.append((m["name"], label, frame))
     return items
 
 
@@ -2313,20 +2335,24 @@ def _render_standard_file(dist: str, uploaded, shared_picks: bool = False) -> Tu
             # at click time.
             state["error"] = None
             try:
-                # Brands in a merge group are written into ONE file (rows combined).
-                by_brand = {j["brand"]: j for j in jobs}
-                merged = [b for b in _MERGED_BRANDS if b in by_brand]
-                outputs: Dict[str, pd.DataFrame] = {
-                    b: j["mapped"] for b, j in by_brand.items() if b not in merged
-                }
-                if len(merged) > 1:
-                    label = " + ".join(merged)
-                    outputs[label] = force_text_columns(
-                        pd.concat([by_brand[b]["mapped"] for b in merged], ignore_index=True)
+                # Every sheet is split by Customer SKU Code prefix (G -> G2G, N/B ->
+                # NXP_BB); NEXTPRIME / BODIBREZE / NXP_BB rows go into ONE file and
+                # frames with the same label (e.g. G2G from two sheets) are combined.
+                static_code = cfg["static_fields"].get("Customer Code", "")
+                parts: Dict[str, List[pd.DataFrame]] = {}
+                for j in jobs:
+                    for label, frame in split_job_frames(j, dist, static_code):
+                        parts.setdefault(label, []).append(frame)
+                merged = [l for l in parts if l in _MERGE_LABELS]
+                outputs: Dict[str, pd.DataFrame] = {}
+                for label, frames in parts.items():
+                    if label in merged:
+                        continue
+                    outputs[label] = force_text_columns(pd.concat(frames, ignore_index=True))
+                if merged:
+                    outputs[" + ".join(merged)] = force_text_columns(
+                        pd.concat([f for l in merged for f in parts[l]], ignore_index=True)
                     )
-                else:
-                    for b in merged:
-                        outputs[b] = by_brand[b]["mapped"]
                 # Every Generate replaces ALL earlier results: brands the user has
                 # since switched away from (e.g. SKINTIFIC before G2G was picked)
                 # or that are now merged must not linger as downloads.
