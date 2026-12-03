@@ -1010,6 +1010,41 @@ def region_grup(nama_distributor: str) -> str:
     cocok = [k for k in m if n.startswith(k) or k.startswith(n)]
     return m[max(cocok, key=len)] if cocok else ""
 
+# ── Area = kolom F sheet "Distributor Mapping" (mis. "Southern East Java"), di-lookup lewat NAMA distributor (kolom B).
+@st.cache_data(ttl=600, show_spinner=False)
+def muat_area_map() -> dict:
+    df = pd.read_csv(_url_distri_mapping(), dtype=str).fillna("")
+    hasil = {}
+    if df.shape[1] < 6:
+        return hasil
+    for _, r in df.iterrows():
+        nama = r.iloc[1].strip()
+        area = r.iloc[5].strip()
+        if not area or not nama or nama in ("Distributor Name", df.columns[1]):
+            continue
+        hasil[_nk_region(nama)] = area
+    return hasil
+
+def daftar_area() -> list:
+    try:
+        return sorted(set(muat_area_map().values()))
+    except Exception:
+        return []
+
+def area_grup(nama_distributor: str) -> str:
+    """Area (kolom F) dari NAMA distributor (kolom B); cocok persis, atau awalan. '' bila tidak ada."""
+    n = _nk_region(nama_distributor)
+    if not n:
+        return ""
+    try:
+        m = muat_area_map()
+    except Exception:
+        return ""
+    if n in m:
+        return m[n]
+    cocok = [k for k in m if n.startswith(k) or k.startswith(n)]
+    return m[max(cocok, key=len)] if cocok else ""
+
 def region_dari_kode(kode: str) -> str:
     try:
         return muat_region_map()["kode"].get(str(kode or "").strip().upper(), "")
