@@ -96,10 +96,23 @@ CUSTOMER_CODE_OVERRIDES = {
     ("CV SUKSES SEHATI SELARAS - BAU BAU", "17"): "17SSS",
 }
 
-# Rows whose store/branch code starts with this prefix get Customer SKU Code
-# overwritten from the tail of Customer SKU Name, starting at the last identifier.
-SKU_FROM_NAME_STORE_PREFIX = "DST185"
-SKU_FROM_NAME_IDENTIFIER = "G2G-"
+# ---------------------------------------------------------------------------
+# SKU CODE DARI SKU NAME, per kode distributor (DST...)
+# ---------------------------------------------------------------------------
+# Untuk distributor yang Customer SKU Code-nya tidak bisa dipakai, kode SKU
+# diambil dari akhir Customer SKU Name: mulai dari identifier TERAKHIR yang
+# ditemukan sampai habis.
+#   "G2G PDRN 5% ... 30 GR / G2G-223"  + identifier "G2G-"  ->  "G2G-223"
+#
+# Kalau nanti ada kasus yang sama di distributor lain, cukup tambah 1 baris:
+#     "DSTxxx": "IDENTIFIER-",
+# Kunci = awalan Customer Store Code / Customer Branch Code (DST...).
+# Hasilnya otomatis ikut aturan split brand (SKU berawalan G -> file G2G,
+# selain itu -> NXP_BB), jadi G2G dan NXP_BB bisa di-download sekaligus.
+SKU_CODE_FROM_NAME_BY_DST: Dict[str, str] = {
+    "DST185": "G2G-",
+    # "DST999": "NJM-",   # contoh kasus lain
+}
 
 STORE_CODE_FROM_NAME_DIST ="CV SUKSES SEHATI SELARAS - BAU BAU"  
 STORE_CODE_FROM_NAME_PREFIX = "DST356-"  
@@ -1211,24 +1224,26 @@ def intelligent_mapping(
         "'", "", regex=False
     ).str.replace("’", "", regex=False)
 
-    # Khusus DST185: Customer SKU Code ditimpa dari akhir Customer SKU Name,
-    # mulai dari identifier "G2G-" terakhir sampai habis.
-    # "G2G PDRN 5% ... 30 GR / G2G-223" -> "G2G-223"
-    is_dst185 = (
-        series_as_text(out["Customer Store Code"]).str.upper().str.startswith(SKU_FROM_NAME_STORE_PREFIX)
-        | series_as_text(out["Customer Branch Code"]).str.upper().str.startswith(SKU_FROM_NAME_STORE_PREFIX)
-    )
-    if is_dst185.any():
-        def _sku_from_name(code: str, name: str) -> str:
-            pos = name.upper().rfind(SKU_FROM_NAME_IDENTIFIER)
-            return name[pos:].strip() if pos >= 0 else code  # tidak ada G2G- -> biarkan
-
-        codes = series_as_text(out["Customer SKU Code"])
-        names = series_as_text(out["Customer SKU Name"])
-        out["Customer SKU Code"] = [
-            _sku_from_name(c, n) if hit else c
-            for c, n, hit in zip(codes, names, is_dst185)
-        ]
+    # Customer SKU Code ditimpa dari akhir Customer SKU Name untuk kode DST yang
+    # terdaftar di SKU_CODE_FROM_NAME_BY_DST (mis. DST185 -> "G2G-223").
+    store_codes_up = series_as_text(out["Customer Store Code"]).str.upper()
+    branch_codes_up = series_as_text(out["Customer Branch Code"]).str.upper()
+    codes = series_as_text(out["Customer SKU Code"]).tolist()
+    names = series_as_text(out["Customer SKU Name"]).tolist()
+    for dst, identifier in SKU_CODE_FROM_NAME_BY_DST.items():
+        hit = (
+            store_codes_up.str.startswith(dst.upper()) | branch_codes_up.str.startswith(dst.upper())
+        ).tolist()
+        if not any(hit):
+            continue
+        ident = identifier.upper()
+        for i, is_hit in enumerate(hit):
+            if not is_hit:
+                continue
+            pos = names[i].upper().rfind(ident)
+            if pos >= 0:  # identifier tidak ketemu -> SKU Code lama dibiarkan
+                codes[i] = names[i][pos:].strip()
+    out["Customer SKU Code"] = pd.Series(codes, index=out.index, dtype="string")
 
     out = force_text_columns(out[MASTER_SCHEMA])
     return out, effective_mapping, failed_columns
@@ -1732,7 +1747,7 @@ def _load_sheet_df(
 
 # Bump when the mapping/cleaning logic changes: invalidates jobs cached in a
 # running session (a hot-reloaded app would otherwise keep serving old results).
-_JOB_LOGIC_VERSION = 4
+_JOB_LOGIC_VERSION = 5
 
 
 def _pick_scope(job_key: str) -> str:
