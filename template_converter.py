@@ -123,7 +123,7 @@ SKU_CODE_FROM_NAME_BY_DST: Dict[str, str] = {
 # Kode DST yang brand file outputnya ditentukan dari huruf pertama CUSTOMER SKU NAME
 # (bukan SKU Code): "G..." -> G2G, "N..." (NEXTPRIME) dan lainnya -> NXP_BB.
 # Kasus lain yang sama: cukup tambahkan kodenya di sini, mis. ("DST227", "DST999").
-SKU_LABEL_FROM_NAME_DST: Tuple[str, ...] = ("DST227",)
+SKU_LABEL_FROM_NAME_DST: Tuple[str, ...] = ("DST227", "DST235")
 
 # Format Customer Store Code khusus per kode DST (= static Customer Branch Code di config):
 #   Store Code = Branch Code + infix + kode customer yang di-nol-kan di depan sampai `pad` digit.
