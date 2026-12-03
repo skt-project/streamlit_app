@@ -125,6 +125,14 @@ SKU_CODE_FROM_NAME_BY_DST: Dict[str, str] = {
 # Kasus lain yang sama: cukup tambahkan kodenya di sini, mis. ("DST227", "DST999").
 SKU_LABEL_FROM_NAME_DST: Tuple[str, ...] = ("DST227",)
 
+# Format Customer Store Code khusus per kode DST (= static Customer Branch Code di config):
+#   Store Code = Branch Code + infix + kode customer yang di-nol-kan di depan sampai `pad` digit.
+#   DST227, kode 2008  ->  "DST227MK-002008"   (angka yang sudah >= 6 digit tidak diubah)
+# Kasus lain yang sama: tambahkan 1 baris, mis. "DSTxxx": {"infix": "AB-", "pad": 5}.
+STORE_CODE_FORMAT_BY_DST: Dict[str, Dict] = {
+    "DST227": {"infix": "MK-", "pad": 6},
+}
+
 STORE_CODE_FROM_NAME_DIST ="CV SUKSES SEHATI SELARAS - BAU BAU"  
 STORE_CODE_FROM_NAME_PREFIX = "DST356-"  
 # Store code = static Customer Branch Code (e.g. DST305) + the text before the
@@ -1252,10 +1260,28 @@ def intelligent_mapping(
 
     if not store_name_prefix and not head_of_name_mode and branch_code_prefix and original_store_code_col:  # <-- BARU: not store_name_prefix
         store = series_as_text(out["Customer Store Code"])
-        out["Customer Store Code"] = store.map(lambda x: branch_code_prefix + x)
-        effective_mapping["Customer Store Code"] = (
-            f"PREFIXED({branch_code_prefix}){original_store_code_col}"
-        )
+        fmt = STORE_CODE_FORMAT_BY_DST.get(branch_code_prefix.strip().upper())
+        if fmt:
+            # Format khusus per DST, mis. DST227: "DST227" + "MK-" + kode customer 6 digit
+            # (2008 -> 002008) = "DST227MK-002008". Kode kosong dibiarkan kosong.
+            def _format_store_code(x: str) -> str:
+                x = x.replace("'", "").replace("’", "").strip()
+                if not x:
+                    return ""
+                if x.isdigit():
+                    x = x.zfill(fmt["pad"])
+                return branch_code_prefix + fmt["infix"] + x
+
+            out["Customer Store Code"] = store.map(_format_store_code)
+            effective_mapping["Customer Store Code"] = (
+                f"{branch_code_prefix}{fmt['infix']} + {original_store_code_col} "
+                f"(zero-padded to {fmt['pad']} digits)"
+            )
+        else:
+            out["Customer Store Code"] = store.map(lambda x: branch_code_prefix + x)
+            effective_mapping["Customer Store Code"] = (
+                f"PREFIXED({branch_code_prefix}){original_store_code_col}"
+            )
 
     # Hapus tanda petik tunggal (') dari Customer Store Code, mis. DST185'0001240 -> DST1850001240
     out["Customer Store Code"] = series_as_text(out["Customer Store Code"]).str.replace(
@@ -1805,7 +1831,7 @@ def _load_sheet_df(
 
 # Bump when the mapping/cleaning logic changes: invalidates jobs cached in a
 # running session (a hot-reloaded app would otherwise keep serving old results).
-_JOB_LOGIC_VERSION = 8
+_JOB_LOGIC_VERSION = 9
 
 
 def _pick_scope(job_key: str) -> str:
