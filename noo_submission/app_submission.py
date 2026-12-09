@@ -154,7 +154,16 @@ BOBOT_NAMA    = 0.4; BOBOT_ALAMAT = 0.4; BOBOT_KOTA = 0.1; BOBOT_REGION = 0.1
 AMBANG_NAMA   = 80;  AMBANG_ALAMAT = 60; AMBANG_GABUNGAN = 75
 AMBANG_NAMA_SAJA = 90; AMBANG_WILAYAH = 90
 AMBANG_NAMA_MIN  = 70   # kandidat minimal: skor nama >= ini, lalu diurutkan by skor gabungan tertinggi
-MIN_HURUF_ALAMAT = 4   
+MIN_HURUF_ALAMAT = 4
+SELISIH_NAMA_TERBAIK = 8  # kandidat harus punya skor nama dalam rentang ini dari skor nama tertinggi
+AMBANG_NAMA_KUAT = 90   # hit di dalam Region dengan skor NAMA di bawah ini -> coba juga cari di luar Region
+SELISIH_NAMA_LUAR = 3    # hasil luar Region dipakai kalau skor namanya minimal sekian poin lebih tinggi
+
+def _skor_nama_hit(nama_noo, teks_hit) -> float:
+    """Skor kemiripan NAMA saja antara nama NOO dan 'NAMA MASTER (xx%)' (persen gabungan di belakang dibuang)."""
+    nama_mst = re.sub(r"\s*\(\d+(?:\.\d+)?%\)\s*$", "", str(teks_hit or ""))
+    a, b = normalisasi_nama(nama_noo), normalisasi_nama(nama_mst)
+    return _skor_token_nama(a, b) if a and b else 0.0
 KATA_UMUM_NAMA   = {"TOKO","KIOS","KIOSK","UD","CV","PT","WARUNG","TK","SWALAYAN","MINIMARKET","SUPERMARKET",
                     "TOSERBA","GROSIR","AGEN","DEPO","DEPOT"}   # kata jenis usaha: tidak membedakan toko
 SINGKATAN_ALAMAT = {"JL":"JALAN","JLN":"JALAN","GG":"GANG"}
@@ -287,13 +296,27 @@ def _skor_token_nama(a: str, b: str) -> float:
     la = n_pasang + (len(ta) - len(pakai_a))
     lb = n_pasang + (len(tb) - len(pakai_b))
     dasar = total / min(la, lb)
-    return dasar * (min(la, lb) / max(la, lb)) ** 0.25
+    skor = dasar * (min(la, lb) / max(la, lb)) ** 0.25
+    # semua kata nama yang lebih pendek ada PERSIS di nama yang lebih panjang (AELLA -> AELLA COSMETIC / PASSO):
+    # itu toko yang sama dengan tambahan kata, jauh lebih mirip daripada kata berbeda yang hanya mirip huruf (ABELL)
+    # a = nama NOO, b = nama master. Master yang hanya 1 kata (mis. "TOP" dari "TOP TOKO") TIDAK boleh dianggap cocok
+    # hanya karena kata itu ada di nama NOO yang lebih panjang; aturan ini untuk NOO yang lebih pendek, atau subset >= 2 kata.
+    sa, sb = set(ta), set(tb)
+    if (sa <= sb) or (sb <= sa and len(sb) >= 2):
+        tambahan = abs(len(sa) - len(sb))
+        skor = max(skor, max(80.0, 96.0 - 4.0 * tambahan))
+    return skor
 
 def _hitung_skor(nama, alamat, kota, master, region_noo=()):
     n = len(master)
     nama_n   = normalisasi_nama(nama)
     alamat_n = normalisasi_alamat(alamat, kota)
     kota_n   = normalisasi_wilayah(kota)
+    # kata kota di nama NOO (mis. "TOP MODE MAKASSAR", kota Makassar) bukan bagian nama toko; kota sudah dinilai sendiri
+    _kt = set(kota_n.split())
+    _tanpa_kota = " ".join(t for t in nama_n.split() if t not in _kt)
+    if _tanpa_kota:
+        nama_n = _tanpa_kota
     region_n = [r for r in (normalisasi_wilayah(x) for x in region_noo) if r]
     skor_nama   = process.cdist([nama_n], master["_nama"].tolist(), scorer=fuzz.token_set_ratio, workers=1)[0]
     # pass 1 (token_set_ratio) hanya menyaring kandidat; skor akhir dari pass 2 (token per token, angka harus sama)
@@ -328,46 +351,62 @@ def _hitung_skor(nama, alamat, kota, master, region_noo=()):
             "ada_alamat":ada_alamat,"ada_kota":ada_kota,"ada_region":ada_region,
             "gabungan":gabungan,"lolos":lolos}
 
-def cari_kemiripan(nama, alamat, kota, master, region_noo=(), nama_min=AMBANG_NAMA_MIN):
+JUMLAH_OPSI_SIM = 3      # berapa kandidat teratas yang muncul di dropdown Similarity (Name)
+
+def cari_kemiripan_top(nama, alamat, kota, master, region_noo=(), nama_min=AMBANG_NAMA_MIN, n=JUMLAH_OPSI_SIM):
+    """Daftar maksimal n kandidat, urut dari yang paling mirip. Tiap item: (cust_id, 'NAMA (xx%)', alamat, region, (dist...), kota).
+    Item pertama = pilihan otomatis. Kosong kalau tidak ada kandidat."""
     if master is None or master.empty or not normalisasi_nama(nama):
-        return None
-    alamat_noo = alamat      # alamat NOO asli; variabel `alamat` ditimpa dengan alamat master di bawah
+        return []
+    alamat_noo = alamat      # alamat NOO asli
     h = _hitung_skor(nama, alamat, kota, master, region_noo)
-    kandidat = h["nama"] >= nama_min
-    if not kandidat.any():
-        return None
-    # GROUPING CITY: kalau ada kandidat di kota yang sama dengan NOO, utamakan kandidat itu saja.
-    # Kalau tidak ada satupun di kota yang sama, baru boleh kandidat dari kota berbeda.
-    sekota = kandidat & h["ada_kota"] & (h["kota"] >= AMBANG_WILAYAH)
+    semua = h["nama"] >= nama_min
+    if not semua.any():
+        return []
+    # NAMA DULU: kelompok utama = kandidat dengan skor nama setara yang terbaik; alamat/kota/region baru menentukan di antara
+    # nama-nama yang sama miripnya. Kandidat lain (nama >= nama_min) mengisi sisa slot dropdown.
+    utama = semua & (h["nama"] >= float(h["nama"][semua].max()) - SELISIH_NAMA_TERBAIK)
+    # GROUPING CITY: kalau ada kandidat utama di kota yang sama dengan NOO, utamakan itu saja.
+    sekota = utama & h["ada_kota"] & (h["kota"] >= AMBANG_WILAYAH)
     if sekota.any():
-        kandidat = sekota
-    # master yang alamatnya kosong ("-" / "") tidak ikut dinilai di skor gabungan, jadi skornya hanya dari nama
-    # dan bisa menyalip master beralamat yang cocok. Beri penalti supaya kalah dari master yang punya alamat.
+        utama = sekota
+    # master beralamat kosong tidak ikut dinilai di skor gabungan -> beri penalti supaya kalah dari master beralamat
     skor = h["gabungan"].astype(float).copy()
     if len(normalisasi_alamat(alamat_noo, kota)) >= MIN_HURUF_ALAMAT:
         skor = skor - 15.0 * master["_alamat"].eq("").to_numpy()
-    # tampilkan master dengan skor gabungan TERTINGGI (tidak lagi harus lolos semua ambang)
-    terbaik = int(np.argmax(np.where(kandidat, skor, -1000.0)))
-    baris   = master.iloc[terbaik]
-    # MIFTAH EDIT: sebelumnya return baris["Customer Store Code"] (kode dummy), sekarang cust_id dari master asli.
-    # alamat master (kolom `address`) + skor kemiripan alamat, untuk kolom Similarity (Address)
-    alamat = str(baris["Store Address"])
-    if alamat.strip():
-        # persen kemiripan alamat selalu ditampilkan selama kedua alamat ada isinya
-        # (dulu hilang kalau alamat NOO < MIN_HURUF_ALAMAT atau tidak ikut dihitung di skor gabungan)
-        a_noo = normalisasi_alamat(alamat_noo, kota)
-        a_mst = str(baris["_alamat"])
-        if a_noo and a_mst:
-            skor_a = float(h["alamat"][terbaik]) if h["ada_alamat"][terbaik] else float(fuzz.token_set_ratio(a_noo, a_mst))
-            alamat = f"{alamat} ({skor_a:.0f}%)"
-    region = str(baris["Region"])
-    if region.strip() and h["ada_region"][terbaik]:
-        region = f"{region} ({h['region'][terbaik]:.0f}%)"
-    kota_mst = str(baris["City"])
-    if kota_mst.strip() and h["ada_kota"][terbaik]:
-        kota_mst = f"{kota_mst} ({h['kota'][terbaik]:.0f}%)"
-    return (str(baris["Cust ID"]), f'{baris["Store Name"]} ({h["gabungan"][terbaik]:.0f}%)', alamat, region,
-            (str(baris["distributor_skt"]), str(baris["distributor_g2g"]), str(baris["distributor_tph"])), kota_mst)
+    urut = lambda mask: [int(i) for i in np.argsort(-np.where(mask, skor, -1000.0)) if mask[i]]
+    urutan = urut(utama) + urut(semua & ~utama)
+
+    def bentuk(i):
+        baris  = master.iloc[i]
+        almt   = str(baris["Store Address"])
+        if almt.strip():
+            a_noo, a_mst = normalisasi_alamat(alamat_noo, kota), str(baris["_alamat"])
+            if a_noo and a_mst:
+                skor_a = float(h["alamat"][i]) if h["ada_alamat"][i] else float(fuzz.token_set_ratio(a_noo, a_mst))
+                almt = f"{almt} ({skor_a:.0f}%)"
+        region = str(baris["Region"])
+        if region.strip() and h["ada_region"][i]:
+            region = f"{region} ({h['region'][i]:.0f}%)"
+        kota_mst = str(baris["City"])
+        if kota_mst.strip() and h["ada_kota"][i]:
+            kota_mst = f"{kota_mst} ({h['kota'][i]:.0f}%)"
+        return (str(baris["Cust ID"]), f'{baris["Store Name"]} ({h["gabungan"][i]:.0f}%)', almt, region,
+                (str(baris["distributor_skt"]), str(baris["distributor_g2g"]), str(baris["distributor_tph"])), kota_mst)
+
+    hasil, dipakai = [], set()
+    for i in urutan:
+        cid = str(master.iloc[i]["Cust ID"])
+        if cid in dipakai:
+            continue
+        dipakai.add(cid); hasil.append(bentuk(i))
+        if len(hasil) >= n:
+            break
+    return hasil
+
+def cari_kemiripan(nama, alamat, kota, master, region_noo=(), nama_min=AMBANG_NAMA_MIN):
+    hasil = cari_kemiripan_top(nama, alamat, kota, master, region_noo, nama_min, n=1)
+    return hasil[0] if hasil else None
 
 # {(kunci distributor, min_porsi, id master): hasil}; master baru (refresh) -> id beda -> hitung ulang.
 # Disimpan di modul shared (bukan di file ini) supaya tidak ikut hilang kalau file ini dijalankan ulang tiap rerun.
@@ -525,21 +564,57 @@ def terapkan_similarity(baris_spv, region_noo=()):
             n_noo, n_mst = normalisasi_nama(b["nama"]), normalisasi_nama(hit[1])
             if n_noo and n_mst:
                 hit = (hit[0], f"{hit[1]} ({fuzz.token_set_ratio(n_noo, n_mst):.0f}%)") + tuple(hit[2:])
-        if not hit and master_b is not None:                       # 2) fallback fuzzy (hanya di region distributor baris ini)
-            hit = cari_kemiripan(b["nama"], b["alamat"], b["kota_efektif"], master_b, rg)
-        if not hit and master is not None and master_b is not master:    # 3) fallback: nama >= 90% di LUAR Region distributor
-            hit = cari_kemiripan(b["nama"], b["alamat"], b["kota_efektif"], master, rg, nama_min=AMBANG_NAMA_SAJA)
-            if hit:
-                hit = tuple(hit[:3]) + (f"{str(hit[3]).strip()} ⚠ outside Region".strip(),) + tuple(hit[4:])
-        if hit:
-            b["similarity_kode"], b["similarity_nama"], b["similarity_alamat"], b["similarity_region"] = hit[:4]
-            b["similarity_distri"] = _teks_distributor(hit[4] if len(hit) > 4 else (), b.get("brand", ""))
-            b["similarity_kota"] = hit[5] if len(hit) > 5 else ""
-        else:
-            b["similarity_kode"] = b["similarity_nama"] = b["similarity_alamat"] = b["similarity_region"] = ""
-            b["similarity_distri"] = b["similarity_kota"] = ""
+        opsi = [hit] if hit else []                                 # kandidat untuk dropdown Similarity (Name); [0] = otomatis
+        if not hit and master_b is not None:                       # 2) fuzzy (hanya di region distributor baris ini)
+            opsi = cari_kemiripan_top(b["nama"], b["alamat"], b["kota_efektif"], master_b, rg)
+            hit = opsi[0] if opsi else None
+        # 3) di LUAR Region distributor. Jalan kalau (a) tidak ada hit di Region, atau (b) NAMA hit di Region lemah
+        #    (mis. ABELL padahal AELLA COSMETIC ada di master Region lain).
+        lewat_kode = bool(indeks.get(_kunci_kode(b["store_code"])))
+        sk_nama_dalam = _skor_nama_hit(b["nama"], hit[1]) if (hit and not lewat_kode) else 100.0
+        lemah = bool(hit) and not lewat_kode and sk_nama_dalam < AMBANG_NAMA_KUAT
+        # Slot dropdown yang belum penuh (< 3) juga diisi dari seluruh master, di bawah kandidat dalam Region.
+        if (not hit or lemah or len(opsi) < JUMLAH_OPSI_SIM) and master is not None and master_b is not master:
+            luar = cari_kemiripan_top(b["nama"], b["alamat"], b["kota_efektif"], master, rg,
+                                      nama_min=AMBANG_NAMA if hit else AMBANG_NAMA_SAJA)
+            luar = [tuple(x[:3]) + (f"{str(x[3]).strip()} ⚠ outside Region".strip(),) + tuple(x[4:]) for x in luar]
+            # hasil luar Region jadi pilihan utama hanya kalau tidak ada hit di Region / hit di Region lemah DAN NAMA luar jelas lebih mirip
+            if luar and (not hit or (lemah and _skor_nama_hit(b["nama"], luar[0][1]) >= sk_nama_dalam + SELISIH_NAMA_LUAR)):
+                opsi = luar + opsi
+            elif luar:
+                opsi = opsi + luar
+            lihat, rapi = set(), []
+            for x in opsi:                                          # buang kandidat kembar (Cust ID sama), maksimal 3
+                if x[0] not in lihat:
+                    lihat.add(x[0]); rapi.append(x)
+            opsi = rapi[:JUMLAH_OPSI_SIM]
+        b["sim_opsi"] = tuple(opsi)
+        _set_sim_dari_hit(b, opsi[0] if opsi else None)
 
-VERSI_SIMILARITY = 5    # naikkan setiap logika Similarity berubah, supaya hasil lama di sesi tidak dipakai lagi tanpa harus klik Refresh
+def _set_sim_dari_hit(b, hit):
+    """Isi kolom-kolom Similarity baris b dari satu kandidat (kode, nama, alamat, region, dists, kota); None -> kosong."""
+    if hit:
+        b["similarity_kode"], b["similarity_nama"], b["similarity_alamat"], b["similarity_region"] = hit[:4]
+        b["similarity_distri"] = _teks_distributor(hit[4] if len(hit) > 4 else (), b.get("brand", ""))
+        b["similarity_kota"] = hit[5] if len(hit) > 5 else ""
+    else:
+        b["similarity_kode"] = b["similarity_nama"] = b["similarity_alamat"] = b["similarity_region"] = ""
+        b["similarity_distri"] = b["similarity_kota"] = ""
+
+def kunci_pilih_sim(b) -> str:
+    return f"spv_simpilih_{re.sub(r'[^A-Za-z0-9_]', '', str(b['id']))}"
+
+def terapkan_pilihan_sim(b):
+    """Kolom Similarity lain mengikuti kandidat yang dipilih di dropdown Similarity (Name); belum dipilih -> kandidat pertama."""
+    opsi = b.get("sim_opsi") or ()
+    if not opsi:
+        return
+    idx = st.session_state.get(kunci_pilih_sim(b), 0)
+    if not isinstance(idx, int) or not 0 <= idx < len(opsi):
+        idx = 0
+    _set_sim_dari_hit(b, opsi[idx])
+
+VERSI_SIMILARITY = 11  # naikkan setiap logika Similarity berubah, supaya hasil lama di sesi tidak dipakai lagi tanpa harus klik Refresh
 
 def isi_similarity_spv(baris, region_noo):
     ss    = st.session_state
@@ -547,14 +622,15 @@ def isi_similarity_spv(baris, region_noo):
     if ss.get("sim_tanda") != tanda:
         terapkan_similarity(baris, region_noo)
         ss.sim_tanda = tanda
-        ss.sim_hasil = {b["id"]:(b["similarity_kode"],b["similarity_nama"],b["similarity_alamat"],b["similarity_region"],
-                                 b.get("similarity_distri",""), b.get("similarity_kota","")) for b in baris}
+        ss.sim_hasil = {b["id"]: tuple(b.get("sim_opsi") or ()) for b in baris}
+        for b in baris:                                     # kandidat berubah -> pilihan dropdown lama dibuang (kembali ke teratas)
+            ss.pop(kunci_pilih_sim(b), None)
     else:
         for b in baris:
-            hasil = tuple(ss.sim_hasil.get(b["id"],())) + ("","","","","","")   # toleran thd cache sesi lama
-            b["similarity_kode"], b["similarity_nama"], b["similarity_alamat"], b["similarity_region"] = hasil[:4]
-            b["similarity_distri"] = hasil[4]
-            b["similarity_kota"] = hasil[5]
+            hasil = ss.sim_hasil.get(b["id"], ())
+            b["sim_opsi"] = tuple(hasil) if (isinstance(hasil, tuple) and all(isinstance(x, tuple) for x in hasil)) else ()
+    for b in baris:
+        terapkan_pilihan_sim(b)
 
 def _teks(v) -> str:
     return "" if pd.isna(v) else str(v).strip()
@@ -1458,6 +1534,36 @@ def halaman_pengajuan_noo():
         lbl = "\u200b"
         st.markdown(komponen.html_header_pengajuan(":material/storefront:","NOO","Pivot based on outlet data."),
                     unsafe_allow_html=True)
+        # Tombol Check kecil di samping judul "NOO" (posisi diatur CSS .st-key-cek_noo_btn). Berlaku untuk Manual + Upload.
+        _bagian_cek = []
+        if ss.get("bulk_data"):
+            _bagian_cek.append(("Manual", pd.DataFrame(ss.bulk_data)))
+        if file_siap and not data_noo.empty:
+            _bagian_cek.append(("Upload", data_noo))
+        with st.container(key="cek_noo_btn"):
+            _cb, _cc = st.columns([1, 1], gap="small", vertical_alignment="center")
+            _cc.markdown('<div class="catatan-kecil" style="color:#ef4f58;font-style:italic">&larr; Klik untuk mengecek apakah '
+                         'Customer Store Code (Manual &amp; Upload) sudah ada di Master Data/ sudah ada di G2G.</div>',
+                         unsafe_allow_html=True)
+            if _cb.button(":material/search: Check", key="cek_status_noo", disabled=not _bagian_cek):
+                with st.spinner("Checking..."):
+                    try:
+                        _hs = []
+                        for _src, _d in _bagian_cek:
+                            _r = cek_status_noo(_d)
+                            _r.insert(0, "Source", _src)
+                            _hs.append(_r)
+                        ss["_cek_noo_hasil"] = pd.concat(_hs, ignore_index=True)
+                    except Exception as e:
+                        ss["_cek_noo_hasil"] = None
+                        st.error(f"Check failed: {e}")
+        if _bagian_cek and ss.get("_cek_noo_hasil") is not None:
+            _h = ss["_cek_noo_hasil"]
+            _n_baru = int((_h["Status"] == "New").sum())
+            st.caption(f"{len(_h)} codes checked — {_n_baru} new, {len(_h) - _n_baru} already exist / need attention")
+            _h = _h[["Customer Store Code", "Store Name", "Status"]]
+            st.dataframe(_h.style.map(lambda v: "" if v == "New" else "color:#b45309;font-weight:600", subset=["Status"]),
+                         hide_index=True, width="stretch")
         st.markdown(komponen.html_judul_preview(len(data_noo) if file_siap else None), unsafe_allow_html=True)
 
         # Opsi 1: Manual bulk paste
@@ -1792,11 +1898,10 @@ def _id_dari_label(label) -> str:
 def _opsi_store_id(distributor: str, region: tuple) -> tuple:
     master = _master_ternormalisasi()
     region_n = {r for r in (normalisasi_wilayah(x) for x in region) if r}
-    if region_n:
-        sub = master[master["_region"].isin(region_n)]
-    else:
-        kunci_d = re.sub(r"[^A-Z0-9]", "", str(distributor or "").upper())
-        sub = master[master["_dist"].map(lambda d: bool(kunci_d) and kunci_d in d)]
+    kunci_d  = re.sub(r"[^A-Z0-9]", "", str(distributor or "").upper())
+    milik    = master["_dist"].map(lambda d: bool(kunci_d) and kunci_d in d)     # toko yang tercatat milik distributor ini
+    # toko Region distributor + SEMUA toko milik distributor (walau Region-nya di luar daftar, mis. porsi < 5% atau tertulis beda)
+    sub = master[master["_region"].isin(region_n) | milik] if region_n else master[milik]
     label = {f'{cid.strip()}{PEMISAH_LABEL_SID}{nama.strip()}'
              for cid, nama in zip(sub["Cust ID"], sub["Store Name"]) if cid.strip()}
     return tuple(sorted(label))
@@ -1929,7 +2034,18 @@ def _baris_spv(b):
             kota_tampil = f'{kota_tampil} → {b["kota_efektif"]} (from address)'
         c_kota.markdown(komponen.html_sel_teks(kota_tampil,"sel-baca"), unsafe_allow_html=True)
         # kolom Similarity diberi warna sendiri (sel-sim) supaya beda dari data biasa (abu-abu)
-        for sel, kunci_sim in ((c_sim_nama,"similarity_nama"),(c_sim_distri,"similarity_distri"),
+        # Similarity (Name) = dropdown 3 kandidat teratas; kolom Similarity lain mengikuti kandidat yang dipilih
+        opsi_sim = tuple(b.get("sim_opsi") or ())
+        if len(opsi_sim) > 1:
+            k_sim = kunci_pilih_sim(b)
+            if not isinstance(ss.get(k_sim, 0), int) or not 0 <= ss.get(k_sim, 0) < len(opsi_sim):
+                ss.pop(k_sim, None)
+            c_sim_nama.selectbox(LABEL_KOSONG, list(range(len(opsi_sim))), index=0, key=k_sim, label_visibility="collapsed",
+                                 format_func=lambda i, o=opsi_sim: str(o[i][1]))
+            terapkan_pilihan_sim(b)                   # kolom di bawah ikut kandidat yang dipilih
+        else:
+            c_sim_nama.markdown(komponen.html_sel_teks(b.get("similarity_nama",""),"sel-baca sel-sim"), unsafe_allow_html=True)
+        for sel, kunci_sim in ((c_sim_distri,"similarity_distri"),
                                (c_sim_kode,"similarity_kode"),(c_sim_alamat,"similarity_alamat"),
                                (c_sim_kota,"similarity_kota"),(c_sim_region,"similarity_region")):
             sel.markdown(komponen.html_sel_teks(b.get(kunci_sim,""),"sel-baca sel-sim"), unsafe_allow_html=True)
@@ -2543,6 +2659,56 @@ def cari_duplikat_noo_per_brand(df: pd.DataFrame):
     label = sorted({f"{kode[i]} ({'G2G' if brand[i] == '12' else 'NXP/BB' if brand[i] == '17' else brand[i]})" for i in dup_idx})
     return dup_idx, gagal, label, ada_master
 
+
+def cek_status_noo(df: pd.DataFrame) -> pd.DataFrame:
+    """Cek per baris (tanpa submit): apakah Customer Store Code sudah pernah masuk INPUT_NOO (Supabase, brand sama;
+    NXP/BB juga memeriksa record G2G) dan/atau sudah ada di master basis BigQuery (reference_id_g2g)."""
+    kode  = df["Customer Store Code"].astype(str).str.strip().reset_index(drop=True)
+    brand = (df["Customer Code"].astype(str).str.strip().str[:2].reset_index(drop=True)
+             if "Customer Code" in df.columns else pd.Series([""] * len(df)))
+    nama  = (df["Store Name"].astype(str).reset_index(drop=True) if "Store Name" in df.columns
+             else pd.Series([""] * len(df)))
+    peta_master, g_bq = _shared.bq_cari_id_master([k for k in kode if k])
+    cache_sb, gagal_sb = {}, set()
+    hasil = []
+    for i in range(len(kode)):
+        kd = kode[i]
+        if not kd:
+            hasil.append(("Empty code", "", "")); continue
+        if kd not in cache_sb:
+            try:
+                r = requests.get(f"{_shared.SUPABASE_URL}/rest/v1/{TABLE_SUBMIT_NOO}",
+                                 headers={**_shared._SB_HEADERS, "Prefer": ""},
+                                 params={"select": '"Customer Store Code","Customer Code","Store ID"',
+                                         "Customer Store Code": f"ilike.{kd}", "limit": 100}, timeout=10)
+                cache_sb[kd] = r.json() if r.ok else None
+            except Exception:
+                cache_sb[kd] = None
+        baris_sb = cache_sb[kd]
+        if baris_sb is None:
+            gagal_sb.add(kd)
+        bx = lambda x: str(x.get("Customer Code") or "").strip()[:2]
+        boleh = ("12", "17", "") if brand[i] == "17" else (brand[i], "")
+        relevan = [x for x in (baris_sb or []) if bx(x) in boleh]
+        sid_sb = next((str(x.get("Store ID") or "").strip() for x in relevan
+                       if str(x.get("Store ID") or "").strip() not in ("", "-")), "")
+        id_m = peta_master.get(kd.upper(), "")
+        if baris_sb is None and kd.upper() not in peta_master:
+            status = "Check failed"
+        elif id_m and relevan:
+            status = "In INPUT_NOO + Master Basis"
+        elif id_m:
+            status = "In Master Basis"
+        elif relevan:
+            status = "Already submitted (INPUT_NOO)"
+        else:
+            status = "New"
+        hasil.append((status, id_m or sid_sb, nama[i]))
+    out = pd.DataFrame({
+        "Customer Store Code": kode, "Store Name": [h[2] for h in hasil],
+        "Brand": brand.map({"12": "G2G", "17": "NXP/BB"}).fillna("-"),
+        "Status": [h[0] for h in hasil], "Store ID": [h[1] for h in hasil]})
+    return out
 
 def info_kode_di_master(data_bersih: pd.DataFrame, ada_master: set) -> str:
     """Tambahan teks notifikasi untuk baris yang kodenya sudah ada di master basis (terkirim sebagai Existing)."""
