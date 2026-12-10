@@ -531,6 +531,7 @@ def get_target_si(distributor_code: str, month: int) -> pd.DataFrame:
 def apply_oos_sellout_logic(
     df: pd.DataFrame,
     target_df: pd.DataFrame,
+    target_so_bottom_up: pd.DataFrame | None = None,
     actual_so_df: pd.DataFrame | None = None,   # <-- param baru
     target_si_df: pd.DataFrame | None = None,
     actual_si_df: pd.DataFrame | None = None,
@@ -1340,8 +1341,10 @@ with st.sidebar:
     __REGION_LIST_1 = ["Central Sumatera","Northern Sumatera","Jakarta (Csa)","West Kalimantan","South Kalimantan","East Kalimantan"]
     __REJECTED_SKUS_2 = []
     _REGION_LIST_2 = []
-    _STOP_PO_SKU_ALLOWED_REGION = {"": ["CENTRAL JAVA 1", "CENTRAL JAVA 2", "CENTRAL JAVA 3", "NORTH CENTRAL JAVA", "SOUTH CENTRAL JAVA", "WEST JAVA", "JABODETABEK"],
-                                  "" :  ["CENTRAL JAVA 1", "CENTRAL JAVA 2", "CENTRAL JAVA 3", "NORTH CENTRAL JAVA", "SOUTH CENTRAL JAVA", "WEST JAVA", "JABODETABEK"] }
+    _STOP_PO_SKU_ALLOWED_REGION = {"G2G-176": [
+        'Bali Nusa Tenggara', 'Northern East Java','Southern East Java','Northern Sulawesi','Southern Sulawesi','Maluku Papua',
+        'East Kalimantan', 'South Kalimantan'],
+                "" :  ["CENTRAL JAVA 1", "CENTRAL JAVA 2", "CENTRAL JAVA 3", "NORTH CENTRAL JAVA", "SOUTH CENTRAL JAVA", "WEST JAVA", "JABODETABEK"] }
     VITA_C_INC_STOP = [
         "G2G-106", "G2G-110", "G2G-1445", "G2G-186", "G2G-193", "G2G-1945", "G2G-20900", "G2G-222", "G2G-254", "G2G-255", "G2G-27300", "G2G-29700", "G2G-325000", "G2G-325005", "G2G-3271", "G2G-800",
         'G2G-212','G2G-213','G2G-214','G2G-215','G2G-216','G2G-217','G2G-218']
@@ -1480,11 +1483,23 @@ def _run_po_simulation(sim_df, sku_col, qty_col, dist_col,
         if not _dist_code:
             st.warning(f"⚠️ distributor_code tidak ditemukan untuk {dist_name}, target SO dilewati.")
 
-        _target_df    = get_target_so_new(dist_name)
+        # Target SO = MAX per SKU antara sheet baru (get_target_so_new) dan sheet lama (data_type = TARGET_SO_DATA_TYPE).
+        # SKU yang hanya ada di salah satu sheet tetap dipakai apa adanya.
+        _target_new = get_target_so_new(dist_name)
+        _target_old = (get_target_so(_dist_code, datetime.now().month, data_type=TARGET_SO_DATA_TYPE)
+                       if _dist_code else pd.DataFrame())
+        _parts = [t[["sku", "target_so"]] for t in (_target_new, _target_old) if t is not None and not t.empty]
+        if _parts:
+            _target_df = pd.concat(_parts, ignore_index=True).groupby("sku", as_index=False)["target_so"].max()
+        else:
+            _target_df = pd.DataFrame(columns=["sku", "target_so"])
         _actual_so_df = get_actual_so(_dist_code) if _dist_code else pd.DataFrame()
         _target_si_df = get_target_si(_dist_code, datetime.now().month) if _dist_code else pd.DataFrame()
         _actual_si_df = get_actual_si(_dist_code) if _dist_code else pd.DataFrame()
-        res_df = apply_oos_sellout_logic(res_df, _target_df, _actual_so_df, _target_si_df, _actual_si_df)
+        res_df = apply_oos_sellout_logic(res_df, _target_df,
+                                         actual_so_df=_actual_so_df,
+                                         target_si_df=_target_si_df,
+                                         actual_si_df=_actual_si_df)
 
 
 #STOP PO BB-------------------------------
@@ -1767,6 +1782,44 @@ def _update_pi_validation(
         return False
 
 
+@st.dialog("Confirm PI Validation")
+def _confirm_pi_save_dialog(rows: list):
+    # Peringatan sebelum UPDATE ke BigQuery. Yes -> simpan; Cancel -> tutup tanpa menyimpan.
+    st.markdown(
+        f"<div style='background:#FFF8E1;border:1px solid #F5D77A;border-radius:14px;padding:14px 16px;'>"
+        f"<div style='font-weight:800;color:#8A5A00;margin-bottom:4px;'>⚠️ Please double-check before saving</div>"
+        f"<div style='color:#444;font-size:.9rem;line-height:1.5;'>"
+        f"<b>{len(rows)}</b> file will be updated in the table. All rows of each file will have their "
+        f"<code>reference_cust_order_no</code> replaced with the selected PI. "
+        f"Make sure the selected PI is the valid one. This overwrites existing data and cannot be undone from this page."
+        f"</div></div>",
+        unsafe_allow_html=True,
+    )
+    ok = st.checkbox("I have checked the selected PI numbers", key="chk_pi_save_confirm")
+    c_no, c_yes = st.columns(2)
+    if c_no.button("Cancel", use_container_width=True, key="btn_pi_save_no"):
+        st.rerun()
+    if c_yes.button("Yes, save", type="primary", use_container_width=True,
+                    disabled=not ok, key="btn_pi_save_yes"):
+        _saved, _skipped = 0, 0
+        for row in rows:
+            if not row["Selected Refs"]:
+                _skipped += 1
+                continue
+            if _update_pi_validation(row["Distributor"], row["File"], row["Validation by RSA"].strip(),
+                                     row["Selected Refs"], row["Primary Ref"], row["Candidate Refs"]):
+                _saved += 1
+        if _saved:
+            fetch_pi_anomaly.clear()
+            msg = f"✅ {_saved} file berhasil di-map (one-to-many)."
+            if _skipped:
+                msg += f" ({_skipped} file dilewati karena belum ada PI yang dicentang.)"
+            st.session_state["pi_flash"] = msg
+            st.rerun()
+        else:
+            st.info("Tidak ada perubahan — pilih nomor PI dulu.")
+
+
 def _render_pi_validation():
 
     st.markdown(
@@ -1827,13 +1880,24 @@ def _render_pi_validation():
     _NOTE_OPTIONS = ["Not mapped", "Mapping PI by RSA", "Others"]
 
     _dist_opts = sorted(anomaly_df["distributor_name"].astype(str).str.strip().str.upper().unique())
-    _dist_filter = st.multiselect("🔎 Filter Distributor", options=_dist_opts, key="pi_filter_dist",
-                                  placeholder="Semua distributor")
+    _month_series = pd.to_datetime(anomaly_df["record_date"], errors="coerce").dt.strftime("%Y-%m")
+    _month_opts = sorted(_month_series.dropna().unique(), reverse=True)
+    _fc1, _fc2 = st.columns(2)
+    _dist_filter = _fc1.multiselect("🔎 Filter Distributor", options=_dist_opts, key="pi_filter_dist",
+                                    placeholder="Semua distributor")
+    _month_filter = _fc2.multiselect("📅 Filter Month", options=_month_opts, key="pi_filter_month",
+                                     placeholder="Semua bulan")
     _all_anomaly_df = anomaly_df
     if _dist_filter:
         anomaly_df = anomaly_df[anomaly_df["distributor_name"].astype(str).str.strip().str.upper().isin(_dist_filter)]
+    if _month_filter:
+        anomaly_df = anomaly_df[_month_series.reindex(anomaly_df.index).isin(_month_filter)]
+    if _dist_filter or _month_filter:
         st.caption(f"Menampilkan {len(anomaly_df)} dari {len(_all_anomaly_df)} file. "
                    "Save hanya menyimpan baris yang sedang tampil.")
+        if anomaly_df.empty:
+            st.info("Tidak ada file untuk filter ini.")
+            return
     _headers = ["Distributor", "File", "Date", "Jumlah Ref", "PI yang di-map ✏️",
                 "Validation by RSA ✏️", "Catatan (jika Others)"]
     _CH = 6.6  # perkiraan px per karakter (font 0.62rem; teks panjang otomatis wrap)
@@ -1885,7 +1949,7 @@ def _render_pi_validation():
             if _saved.get("note"):
                 _existing_note = _saved["note"]
 
-            if not _existing_note or _existing_note == "Not mapped":
+            if not _existing_note or _existing_note in ("Not mapped", "Others"):
                 _default_choice, _default_manual = "Not mapped", ""
             elif _existing_note == "Mapping PI by RSA":
                 _default_choice, _default_manual = "Mapping PI by RSA", ""
@@ -1936,34 +2000,12 @@ def _render_pi_validation():
 
     st.divider()
     if st.button("💾 Save PI Validation", use_container_width=True, key="btn_save_pi_validation"):
-        _saved, _skipped = 0, 0
-        for row in _pending_rows:
-            _refs_sel = row["Selected Refs"]
-            _note = row["Validation by RSA"].strip()
-            if _note == "Not mapped":  # user tidak mengubah -> tidak di-replace, tetap punya 2 ref
-                continue
-            if not _refs_sel:
-                _skipped += 1
-                continue
-            if _update_pi_validation(
-                row["Distributor"],
-                row["File"],
-                _note,
-                _refs_sel,
-                row["Primary Ref"],
-                row["Candidate Refs"],
-            ):
-                _saved += 1
-
-        if _saved:
-            fetch_pi_anomaly.clear()
-            msg = f"✅ {_saved} file berhasil di-map (one-to-many)."
-            if _skipped:
-                msg += f" ({_skipped} file dilewati karena belum ada PI yang dicentang.)"
-            st.session_state["pi_flash"] = msg
-            st.rerun()
-        else:
+        # "Not mapped" = user tidak mengubah -> tidak di-replace, tetap punya 2 ref
+        _to_save = [r for r in _pending_rows if r["Validation by RSA"].strip() != "Not mapped"]
+        if not _to_save:
             st.info("Tidak ada perubahan — pilih nomor PI dulu.")
+        else:
+            _confirm_pi_save_dialog(_to_save)
 
 def _flag_po_downloaded():
     # Dipanggil saat user klik download apa pun -> Supply Control otomatis disimpan di step 8
