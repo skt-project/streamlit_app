@@ -1877,7 +1877,7 @@ def _render_pi_validation():
     </style>
     """, unsafe_allow_html=True)
 
-    _NOTE_OPTIONS = ["Not mapped", "Mapping PI by RSA", "Others"]
+    _NOTE_OPTIONS = ["Mapping PI by RSA", "Others","Not mapped"]
 
     _dist_opts = sorted(anomaly_df["distributor_name"].astype(str).str.strip().str.upper().unique())
     _month_series = pd.to_datetime(anomaly_df["record_date"], errors="coerce").dt.strftime("%Y-%m")
