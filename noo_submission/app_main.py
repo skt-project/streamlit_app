@@ -2170,7 +2170,7 @@ def halaman_bd_rsa_check():
 # ═══════════════════════════════════════
 @swr_cache(ttl=60)
 def ambil_data_dashboard() -> dict:
-    rows_noo = sb_select(TABLE_SUBMIT_NOO, order="created_at.desc", limit=1000)
+    rows_noo = _shared.sb_select_semua(TABLE_SUBMIT_NOO, order="created_at.desc")
     df_noo   = pd.DataFrame(rows_noo) if rows_noo else pd.DataFrame()
     try:
         r      = requests.get(f"{SUPABASE_URL}/rest/v1/sku_mapping",

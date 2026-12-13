@@ -742,9 +742,30 @@ def swr_cache(ttl: float, salin: bool = True):
         return wrapper
     return deco
 
+def sb_select_semua(table: str, order: str = "created_at.desc", step: int = 1000) -> list:
+    """Ambil SEMUA baris tabel (dipaginasi per `step` baris), bukan dibatasi limit tetap."""
+    hasil, start = [], 0
+    while True:
+        try:
+            r = requests.get(
+                f"{SUPABASE_URL}/rest/v1/{table}",
+                headers={**_SB_HEADERS, "Prefer": "", "Range-Unit": "items", "Range": f"{start}-{start + step - 1}"},
+                params={"select": "*", "order": order}, timeout=20)
+            if r.status_code == 416:
+                break
+            r.raise_for_status()
+            batch = r.json()
+        except Exception:
+            break
+        hasil += batch
+        if len(batch) < step:
+            break
+        start += step
+    return hasil
+
 @swr_cache(ttl=30)
 def ambil_raw_noo() -> list:
-    return sb_select(TABLE_SUBMIT_NOO, order="created_at.desc", limit=500)
+    return sb_select_semua(TABLE_SUBMIT_NOO, order="created_at.desc")
 
 # KEMBALIKAN KE INI
 def sb_max_angka_store_id() -> dict:
