@@ -41,6 +41,10 @@ ACTION_LOGIN = "LOGIN"
 # salesman_transfer.py). One row per side, so each distributor's audit shows it.
 ACTION_TRANSFER_SALESMAN_OUT = "TRANSFER_SALESMAN_OUT"
 ACTION_TRANSFER_SALESMAN_IN = "TRANSFER_SALESMAN_IN"
+# A deactivated salesman switched back on, or a resigned salesman's ID handed to a new
+# person, always keeping the salesman_id (see salesman_lifecycle.py).
+ACTION_REACTIVATE_SALESMAN = "REACTIVATE_SALESMAN"
+ACTION_REPLACE_SALESMAN = "REPLACE_SALESMAN"
 
 _ACCOUNT_FIELDS = (
     "distributor_code", "distributor_name", "username", "is_active",
