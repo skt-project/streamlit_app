@@ -33,6 +33,8 @@ st.set_page_config(page_title="Salesman & PJP Template", page_icon="📋", layou
 
 import pjp_accounts  # noqa: E402
 import pjp_auth  # noqa: E402
+import salesman_lifecycle  # noqa: E402
+import sandbox_distributors  # noqa: E402
 import salesman_transfer  # noqa: E402
 
 
@@ -131,12 +133,15 @@ def _current_admin() -> str:
     return st.session_state.get("admin_username", "") or "admin"
 
 
-def _audit(dist_code, action, changed_fields):
-    """Best-effort audit write. A failed audit never blocks the change."""
+def _audit(dist_code, action, changed_fields, actor=None):
+    """Best-effort audit write. A failed audit never blocks the change.
+
+    `actor` defaults to the signed-in admin; distributor-facing actions pass their own.
+    """
     try:
         credentials, project_id, dataset = _account_ctx()
         pjp_accounts.write_audit(credentials, project_id, dist_code, action,
-                                 changed_fields, _current_admin(), dataset)
+                                 changed_fields, actor or _current_admin(), dataset)
     except Exception as exc:  # noqa: BLE001
         print(f"[pjp-auth] audit write failed ({action} {dist_code}): {exc}",
               file=sys.stderr)
@@ -263,7 +268,14 @@ def load_distributor_data() -> pd.DataFrame:
     df = client.query(query).to_dataframe()
     df["distributor_code"] = df["distributor_code"].astype(str).str.strip()
     df = df.drop_duplicates(subset=["distributor_code"]).reset_index(drop=True)
-    return df
+    # DST999, a hard-coded trial distributor, only when PJP_TEST_DISTRIBUTORS is switched on
+    # (nothing is written to master_distributor). See sandbox_distributors.py.
+    try:
+        _sandbox_secrets = st.secrets
+    except Exception:  # noqa: BLE001
+        _sandbox_secrets = None
+    return sandbox_distributors.with_sandbox_distributors(
+        df, sandbox_distributors.enabled(_sandbox_secrets))
 
 
 @st.cache_data(show_spinner="Memuat data toko dari Database...")
@@ -479,8 +491,25 @@ def get_salesman_list(distributor_code: str) -> pd.DataFrame:
     try:
         credentials, project_id = get_credentials()
         client = bigquery.Client(credentials=credentials, project=project_id)
+        # id_rank / id_active_rows are computed over the WHOLE mapping table (before the
+        # distributor filter) so a row can tell whether it is the newest row of its ID
+        # and whether the ID is active anywhere. Kelola Salesman uses them to offer
+        # "Aktifkan Kembali" only where it cannot create a second active owner
+        # (salesman_lifecycle.row_actions).
         query = f"""
-            WITH ranked_salesman AS (
+            WITH mapping_ranked AS (
+                SELECT
+                    *,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY UPPER(TRIM(salesman_id))
+                        ORDER BY created_at DESC, updated_at DESC
+                    ) AS id_rank,
+                    COUNTIF(is_active) OVER (
+                        PARTITION BY UPPER(TRIM(salesman_id))
+                    ) AS id_active_rows
+                FROM `{MAPPING_TABLE}`
+            ),
+            ranked_salesman AS (
                 SELECT
                     *,
                     ROW_NUMBER() OVER (
@@ -499,13 +528,15 @@ def get_salesman_list(distributor_code: str) -> pd.DataFrame:
                 m.is_active,
                 m.created_at,
                 m.updated_at,
+                m.id_rank,
+                m.id_active_rows,
                 s.nama_salesman,
                 s.no_hp,
                 s.status_salesman,
                 d.region_g2g AS region,
                 d.distributor_name AS nama_distributor,
                 s.asm
-            FROM `{MAPPING_TABLE}` m
+            FROM mapping_ranked m
             LEFT JOIN ranked_salesman s
                 ON  UPPER(TRIM(m.salesman))        = UPPER(TRIM(s.nama_salesman))
                 AND UPPER(TRIM(m.distributor_code)) = UPPER(TRIM(s.kode_distributor))
@@ -799,6 +830,35 @@ def add_salesman_with_mapping(
         f"Gagal menyimpan data salesman: {err_hr}. ID `{salesman_id}` sudah terbuat "
         f"tetapi gagal dibatalkan ({err_undo}). Mohon hubungi admin data."
     )
+
+
+def _invalidate_salesman_caches():
+    """Forget every cached salesman roster after a reactivation / replacement.
+
+    `st.cache_data.clear()` drops the shared caches (both mapping loaders and the PJP
+    Excel template that embeds the Salesman ID dropdown); the session keys are the copies
+    this session took at login, which feed the dropdown, the upload ownership check and
+    the "Update PJP" salesman list. Both must go, or the ID that was just switched on
+    would stay invisible to PJP until the user pressed Refresh by hand.
+    """
+    st.cache_data.clear()
+    for key in ("salesman_df", "_cached_dist", "pjp_salesman_df",
+                "_pjp_cached_dist", "pjp_salesman_all_df"):
+        st.session_state.pop(key, None)
+    st.session_state.action_mode = None
+
+
+def _flash(kind, text):
+    """Keep a message across the st.rerun() that follows a successful write (a bare
+    st.success() before st.rerun() is wiped before anyone can read it)."""
+    st.session_state["_salesman_flash"] = (kind, text)
+
+
+def _show_flash():
+    kind, text = st.session_state.pop("_salesman_flash", (None, None))
+    if text:
+        {"success": st.success, "warning": st.warning,
+         "error": st.error}.get(kind, st.info)(text)
 
 
 # ─── Static option lists ──────────────────────────────────────────────────────
@@ -3055,7 +3115,10 @@ def _render_transfer_salesman():
         "Pindahkan salesman aktif ke distributor lain **dengan mempertahankan Salesman ID**. "
         "Baris mapping lama dinonaktifkan (tidak dihapus) sehingga riwayat tetap ada; PJP yang "
         "sudah tersimpan tidak diubah. Untuk salesman yang benar-benar baru, gunakan "
-        "**Tambah Salesman Baru** di akun distributor.")
+        "**Tambah Salesman Baru** di akun distributor. Hanya salesman **aktif** yang bisa "
+        "dipindahkan: bila ID-nya nonaktif, minta distributor asal menekan **♻️ Aktifkan** dulu. "
+        "Mengganti pemegang ID dengan orang baru di distributor yang sama = **🔄 Ganti** "
+        "(akun distributor), bukan pemindahan.")
 
     try:
         roster = load_all_salesman_mapping()
@@ -3194,6 +3257,211 @@ def _render_transfer_salesman():
         st.info(msg)
     st.caption("Sesi distributor yang sedang terbuka perlu menekan 🔄 Refresh atau login ulang "
                "untuk melihat perubahan.")
+
+
+# ─── Distributor: reactivate / replace a salesman, KEEPING the ID ──────────────
+# Pure rules and the atomic BigQuery writes live in salesman_lifecycle.py. These two
+# panels only collect input, show the review and call it. Neither generates an ID,
+# deletes a row or touches PJP. Both are guarded by assert_distributor_write_access
+# AND by salesman_lifecycle's own ownership check against a fresh read: a distributor
+# can only act on an ID that is registered to its own code.
+
+
+def _distributor_actor(dist_code) -> str:
+    return f"distributor:{pjp_auth.norm_code(dist_code)}"
+
+
+def _pjp_rows_this_month(client, plan) -> int | None:
+    """PJP rows of the ID this month (None = could not be counted). Shown to the user,
+    never changed."""
+    try:
+        return salesman_transfer.count_pjp_rows(
+            client, PJP_TABLE, plan.salesman_id, plan.distributor,
+            datetime.now().strftime("%Y-%m"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[pjp] pjp count failed for {plan.salesman_id}: {exc}", file=sys.stderr)
+        return None
+
+
+def _render_reactivate_panel(row, dist_code):
+    """♻️ Aktifkan Kembali: switch a deactivated salesman back on, same Salesman ID."""
+    sal_id = str(row["salesman_id"]).strip()
+    with st.container(border=True):
+        st.markdown(f"#### ♻️ Aktifkan Kembali — `{sal_id}`")
+        try:
+            credentials, project_id = get_credentials()
+            client = bigquery.Client(credentials=credentials, project=project_id)
+            plan = salesman_lifecycle.load_reactivation_plan(
+                client, MAPPING_TABLE, SALESMAN_TABLE, sal_id, dist_code)
+        except salesman_lifecycle.LifecycleError as err:
+            st.error(err.message)
+            return
+        except Exception as exc:  # noqa: BLE001
+            print(f"[pjp] reactivation review failed for {sal_id}: {exc}", file=sys.stderr)
+            st.error("Gagal memuat data untuk pengaktifan. Tidak ada data yang diubah.")
+            return
+
+        st.info(
+            f"**{plan.salesman_name}** akan diaktifkan kembali dengan Salesman ID yang sama, "
+            f"**`{plan.salesman_id}`** (tipe {plan.salesman_type} · {plan.distributor}). "
+            "**Tidak ada ID baru.** Nama, tipe, dan distributor mengikuti data lama; PJP yang "
+            "sudah tersimpan tidak diubah.")
+        for warning in plan.warnings:
+            st.warning(warning)
+        pjp_n = _pjp_rows_this_month(client, plan)
+        if pjp_n:
+            st.caption(f"Ada {pjp_n} baris PJP bulan ini untuk ID ini; tetap seperti adanya.")
+        st.caption("Setelah aktif, ID ini langsung muncul di dropdown template PJP dan lolos "
+                   "validasi upload untuk distributor ini.")
+
+        confirmed = st.checkbox(
+            f"Saya konfirmasi mengaktifkan kembali `{plan.salesman_id}` ({plan.salesman_name}).",
+            key=f"confirm_react_{sal_id}")
+        if not st.button("♻️ Aktifkan Kembali", key=f"do_react_{sal_id}", type="primary",
+                         disabled=not confirmed):
+            return
+        if not assert_distributor_write_access(dist_code):
+            st.stop()
+        with st.spinner("Mengaktifkan salesman..."):
+            ok, msg = salesman_lifecycle.execute_reactivation(client, plan, MAPPING_TABLE)
+        if not ok:
+            st.error(msg)
+            return
+        _audit(dist_code, pjp_accounts.ACTION_REACTIVATE_SALESMAN,
+               f"{plan.salesman_id} {plan.salesman_name}: aktif kembali (ID tetap)",
+               actor=_distributor_actor(dist_code))
+        _invalidate_salesman_caches()
+        _flash("success",
+               f"✅ **{plan.salesman_name}** aktif kembali dengan Salesman ID yang sama, "
+               f"**`{plan.salesman_id}`**. Tidak ada ID baru; ID ini kini ada di daftar aktif, "
+               "dropdown template PJP, dan validasi upload." + (f"\n\n{msg}" if msg else ""))
+        st.rerun()
+
+
+# fields dict key (see _render_salesman_form_fields) -> suffix of that widget's session key.
+# Streamlit drops the state of a widget that is not drawn, so the replace form's values are
+# parked in the pending review and put back when the user goes back to edit them.
+_REPLACE_FIELD_KEYS = {
+    "nama": "nama", "spv_ext": "spv_ext", "spv_int": "spv_int", "spv_int2": "spv_int2",
+    "status_sal": "status", "outlet_cov": "outlet", "gaji": "gaji", "tunjangan": "tunj",
+    "tgl_lahir": "lahir", "gender": "gender", "pendidikan": "pendidikan",
+    "pengalaman": "exp", "principal": "principal", "no_hp": "hp", "tgl_join": "join",
+}
+
+
+def _render_replace_panel(row, dist_code, dist_name):
+    """🔄 Ganti: a NEW person takes over an existing Salesman ID (the holder resigned).
+
+    Two steps so the user sees exactly what will happen before anything is written:
+    the form builds a plan from a fresh read (which also refuses an unsafe replacement),
+    and only the review screen's confirm button writes.
+    """
+    sal_id = str(row["salesman_id"]).strip()
+    pending_key = f"replace_pending_{sal_id}"
+    pending = st.session_state.get(pending_key)
+    holder_active = bool(row.get("is_active"))
+    holder = row.get("salesman") if not pd.isna(row.get("salesman")) else row.get("nama_salesman")
+
+    with st.container(border=True):
+        st.markdown(f"#### 🔄 Ganti Salesman — `{sal_id}`")
+        if pending is None:
+            st.info(
+                f"Memberikan Salesman ID **`{sal_id}`** kepada **orang baru** (mis. pemegang lama "
+                f"**{holder}** resign). **ID tidak berubah dan tidak ada ID baru**: mapping lama "
+                f"{'dinonaktifkan dan disimpan sebagai riwayat' if holder_active else 'tetap nonaktif sebagai riwayat'}, "
+                "lalu mapping baru atas nama pengganti diaktifkan dengan ID yang sama. PJP yang "
+                "sudah tersimpan tidak dihapus dan tidak dipindahkan.\n\n"
+                "Orang yang **sama** kembali bekerja? Gunakan ♻️ **Aktifkan Kembali**, bukan Ganti.")
+            with st.form(f"form_replace_{sal_id}"):
+                st.markdown("**Data Salesman Pengganti**")
+                fields_r = _render_salesman_form_fields(f"rep_{sal_id}")
+                submitted = st.form_submit_button("🔍 Tinjau Penggantian", type="primary")
+            if not submitted:
+                return
+            errs = _validate_salesman_fields(fields_r)
+            if errs:
+                for e in errs:
+                    st.error(e)
+                return
+            try:
+                credentials, project_id = get_credentials()
+                client = bigquery.Client(credentials=credentials, project=project_id)
+                plan = salesman_lifecycle.load_replacement_plan(
+                    client, MAPPING_TABLE, sal_id, dist_code, fields_r["nama"])
+            except salesman_lifecycle.LifecycleError as err:
+                st.error(err.message)
+                return
+            except Exception as exc:  # noqa: BLE001
+                print(f"[pjp] replacement review failed for {sal_id}: {exc}", file=sys.stderr)
+                st.error("Gagal memuat data untuk penggantian. Tidak ada data yang diubah.")
+                return
+            st.session_state[pending_key] = {
+                "plan": plan,
+                "fields": dict(fields_r),
+                "sal_data": _build_salesman_data(fields_r, dist_df, dist_code, dist_name),
+            }
+            st.rerun()
+            return
+
+        plan, sal_data = pending["plan"], pending["sal_data"]
+        st.markdown("##### Tinjau penggantian")
+        col_old, col_new = st.columns(2)
+        col_old.markdown(
+            f"**Pemegang ID sekarang**\n\n{plan.old_name}\n\n"
+            f"_{'aktif → akan dinonaktifkan' if plan.was_active else 'sudah nonaktif'}_")
+        col_new.markdown(f"**Pemegang ID baru**\n\n{plan.new_name}\n\n_akan aktif_")
+        st.info(
+            f"Salesman ID tetap **`{plan.salesman_id}`** (tipe {plan.salesman_type} · "
+            f"{plan.distributor}). Tidak ada ID baru yang dibuat.")
+        for warning in plan.warnings:
+            st.warning(warning)
+        try:
+            credentials, project_id = get_credentials()
+            client = bigquery.Client(credentials=credentials, project=project_id)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[pjp] replacement client failed for {sal_id}: {exc}", file=sys.stderr)
+            st.error("Gagal terhubung ke database. Tidak ada data yang diubah.")
+            return
+        pjp_n = _pjp_rows_this_month(client, plan)
+        if pjp_n:
+            st.warning(
+                f"Ada **{pjp_n} baris PJP bulan ini** untuk `{plan.salesman_id}` atas nama "
+                f"{plan.old_name}. Baris itu **tidak dihapus dan tidak dipindahkan** (tetap menjadi "
+                "riwayat). Untuk memakainya bagi pengganti, unggah PJP baru lewat Update PJP "
+                "dengan scope **Distributor**.")
+        st.caption("PJP bulan-bulan sebelumnya tidak pernah diubah oleh penggantian ini.")
+
+        confirmed = st.checkbox(
+            f"Saya konfirmasi: `{plan.salesman_id}` dipegang **{plan.new_name}** "
+            f"menggantikan {plan.old_name}.", key=f"confirm_rep_{sal_id}")
+        c_save, c_back = st.columns(2)
+        if c_back.button("↩️ Ubah data", key=f"back_rep_{sal_id}", use_container_width=True):
+            for field, suffix in _REPLACE_FIELD_KEYS.items():
+                if field in pending.get("fields", {}):
+                    st.session_state[f"rep_{sal_id}_{suffix}"] = pending["fields"][field]
+            st.session_state.pop(pending_key, None)
+            st.rerun()
+        if not c_save.button("✅ Simpan Penggantian", key=f"do_rep_{sal_id}", type="primary",
+                             disabled=not confirmed, use_container_width=True):
+            return
+        if not assert_distributor_write_access(dist_code):
+            st.stop()
+        with st.spinner("Menyimpan penggantian..."):
+            ok, msg = salesman_lifecycle.replace_with_new_person(
+                client, plan, lambda: insert_salesman_record(sal_data), MAPPING_TABLE)
+        if not ok:
+            st.error(msg)
+            return
+        _audit(dist_code, pjp_accounts.ACTION_REPLACE_SALESMAN,
+               f"{plan.salesman_id}: {plan.old_name} -> {plan.new_name} (ID tetap)",
+               actor=_distributor_actor(dist_code))
+        st.session_state.pop(pending_key, None)
+        _invalidate_salesman_caches()
+        _flash("success",
+               f"✅ Salesman ID **`{plan.salesman_id}`** kini dipegang **{plan.new_name}** "
+               f"(sebelumnya {plan.old_name}). Tidak ada ID baru; PJP yang tersimpan tidak diubah."
+               + (f"\n\n{msg}" if msg else ""))
+        st.rerun()
 
 
 def render_admin_dashboard():
@@ -3384,6 +3652,22 @@ if "pjp_salesman_all_df" not in st.session_state:
 if PAGES[selected_page] == "salesman":
     st.title("👥 Kelola Salesman")
     st.caption(f"Distributor: **{selected_dist_name}** ({selected_dist_code})")
+    _show_flash()
+
+    with st.expander("ℹ️ Aktifkan Kembali, Ganti, Pindah, atau Tambah Baru — pilih yang tepat"):
+        st.markdown(
+            "**Prinsip:** satu orang = satu Salesman ID. ID lama dipakai terus supaya riwayat PJP "
+            "tetap menyambung; ID baru hanya untuk orang yang belum pernah punya ID.\n\n"
+            "- ♻️ **Aktifkan** (baris 🔴 nonaktif) — **orang yang sama** aktif kembali atau salah "
+            "dinonaktifkan. ID lama aktif lagi; data tidak berubah.\n"
+            "- 🔄 **Ganti** — salesman **resign dan digantikan orang baru**. Orang baru memakai ID "
+            "lama; mapping lama disimpan sebagai riwayat. Bisa dipakai juga pada ID yang sudah nonaktif.\n"
+            "- 🔀 **Pindah Salesman** — salesman **pindah ke distributor lain**. ID tetap sama. "
+            "Dilakukan administrator (Admin → Pindah Salesman).\n"
+            "- ➕ **Tambah Salesman Baru** — hanya untuk orang yang **benar-benar baru** dan belum pernah "
+            "punya ID di distributor mana pun.\n\n"
+            "Baris 📜 *riwayat* adalah catatan lama dari ID yang sudah punya pemegang lain; tidak ada aksi."
+        )
 
     if "action_mode" not in st.session_state:
         st.session_state.action_mode = None
@@ -3441,17 +3725,26 @@ if PAGES[selected_page] == "salesman":
         for _, row in display_df.iterrows():
             sal_id = row["salesman_id"]
             is_active = row.get("is_active", True)
+            # Which buttons this row gets. An ID can have several rows (history); only
+            # the row that owns the ID's current state may act, otherwise the same panel
+            # would be drawn once per row (duplicate widget keys) and "Aktifkan" could
+            # be offered on a history row of an ID that is already active.
+            actions = salesman_lifecycle.row_actions(
+                is_active, row.get("id_rank", 1), row.get("id_active_rows", 0))
 
             rcols = st.columns([1.2, 2.2, 1.2, 1.4, 1.2, 1.2, 0.8, 0.8, 0.8])
             id_label = f"🟢 {sal_id}" if is_active else f"🔴 {sal_id}"
             rcols[0].markdown(id_label)
-            rcols[1].markdown(row.get("nama_salesman", "-"))
+            # HR name, falling back to the mapping name when the HR join found nothing.
+            rcols[1].markdown(
+                row.get("nama_salesman") if not pd.isna(row.get("nama_salesman"))
+                else row.get("salesman", "-"))
             rcols[2].markdown(f"`{row.get('salesman_type', '-')}`")
             rcols[3].markdown(row.get("no_hp", "-") or "-")
             rcols[4].markdown(row.get("region", "-") or "-")
             rcols[5].markdown(row.get("asm", "-") or "-")
 
-            if is_active:
+            if salesman_lifecycle.ACTION_EDIT in actions:
                 if rcols[6].button("✏️ Edit", key=f"edit_{sal_id}", use_container_width=True):
                     st.session_state.action_mode = (
                         None
@@ -3459,7 +3752,10 @@ if PAGES[selected_page] == "salesman":
                         else ("edit", sal_id)
                     )
                     st.rerun()
-                if rcols[7].button("🔄 Ganti", key=f"rep_{sal_id}", use_container_width=True):
+                if rcols[7].button(
+                    "🔄 Ganti", key=f"rep_{sal_id}", use_container_width=True,
+                    help="Salesman resign dan digantikan orang baru — Salesman ID lama dipakai orang baru.",
+                ):
                     st.session_state.action_mode = (
                         None
                         if st.session_state.action_mode == ("replace", sal_id)
@@ -3475,13 +3771,37 @@ if PAGES[selected_page] == "salesman":
                         else ("deactivate", sal_id)
                     )
                     st.rerun()
+            elif salesman_lifecycle.ACTION_REACTIVATE in actions:
+                # A deactivated salesman used to be a dead end: no button at all.
+                if rcols[6].button(
+                    "♻️ Aktifkan", key=f"react_{sal_id}", use_container_width=True,
+                    help="Orang yang sama aktif kembali — Salesman ID lama dipakai lagi, tanpa ID baru.",
+                ):
+                    st.session_state.action_mode = (
+                        None
+                        if st.session_state.action_mode == ("reactivate", sal_id)
+                        else ("reactivate", sal_id)
+                    )
+                    st.rerun()
+                if rcols[7].button(
+                    "🔄 Ganti", key=f"rep_{sal_id}", use_container_width=True,
+                    help="Salesman resign dan digantikan orang baru — Salesman ID lama dipakai orang baru.",
+                ):
+                    st.session_state.action_mode = (
+                        None
+                        if st.session_state.action_mode == ("replace", sal_id)
+                        else ("replace", sal_id)
+                    )
+                    st.rerun()
+                rcols[8].markdown("—")
             else:
-                rcols[6].markdown("—")
+                rcols[6].markdown("📜 riwayat")
                 rcols[7].markdown("—")
                 rcols[8].markdown("—")
 
             # ── Inline Edit Panel ─────────────────────────────────────────────
-            if st.session_state.action_mode == ("edit", sal_id):
+            if (salesman_lifecycle.ACTION_EDIT in actions
+                    and st.session_state.action_mode == ("edit", sal_id)):
                 with st.container(border=True):
                     st.markdown(f"#### ✏️ Edit Info Salesman — `{sal_id}`")
                     st.info(
@@ -3727,73 +4047,25 @@ if PAGES[selected_page] == "salesman":
                                 st.session_state.pop("pjp_salesman_all_df", None)
                                 st.rerun()
 
-            # ── Inline Replace Panel ──────────────────────────────────────────
-            if st.session_state.action_mode == ("replace", sal_id):
-                with st.container(border=True):
-                    st.markdown(f"#### 🔄 Ganti Salesman — `{sal_id}`")
-                    st.info(
-                        f"Mengganti: **{row.get('nama_salesman', '-')}** | Tipe: `{row.get('salesman_type', '-')}`\n\n"
-                        "Mapping lama akan dinonaktifkan, lalu mapping baru dibuat dengan kode yang sama."
-                    )
-                    with st.form(f"form_replace_{sal_id}"):
-                        st.markdown("**Data Salesman Pengganti**")
-                        fields_r = _render_salesman_form_fields(f"rep_{sal_id}")
-                        submitted_rep = st.form_submit_button(
-                            "🔄 Simpan Penggantian", type="primary"
-                        )
+            # ── Inline Reactivate / Replace Panels ────────────────────────────
+            # Both keep the existing Salesman ID (salesman_lifecycle.py): the first puts
+            # the same person back, the second hands the ID to a new person. Admin-only
+            # "Pindah Salesman" is the third, separate action (different distributor).
+            if (salesman_lifecycle.ACTION_REACTIVATE in actions
+                    and st.session_state.action_mode == ("reactivate", sal_id)):
+                _render_reactivate_panel(row, selected_dist_code)
 
-                    if submitted_rep:
-                        errs = _validate_salesman_fields(fields_r)
-                        if errs:
-                            for e in errs:
-                                st.error(e)
-                        else:
-                            sal_data_r = _build_salesman_data(
-                                fields_r, dist_df, selected_dist_code, selected_dist_name
-                            )
-                            if not assert_distributor_write_access(selected_dist_code):
-                                st.stop()
-
-                            with st.spinner("Menyimpan..."):
-                                ok1, err1 = insert_salesman_record(sal_data_r)
-                            if not ok1:
-                                st.error(f"Gagal menyimpan data salesman: {err1}")
-                            else:
-                                with st.spinner("Menonaktifkan mapping lama..."):
-                                    ok2, err2 = deactivate_previous_mapping(sal_id)
-                                if not ok2:
-                                    st.error(
-                                        f"Data baru tersimpan, tapi gagal menonaktifkan mapping lama: {err2}"
-                                    )
-                                else:
-                                    with st.spinner("Membuat mapping baru..."):
-                                        ok3, err3 = insert_mapping_record(
-                                            sal_id,
-                                            selected_dist_code,
-                                            str(row.get("salesman_type", "")),
-                                            nama_salesman=sanitize_salesman_name(
-                                                fields_r["nama"]
-                                            ),
-                                        )
-                                    if not ok3:
-                                        st.error(
-                                            f"Mapping lama dinonaktifkan, tapi gagal membuat mapping baru: {err3}"
-                                        )
-                                    else:
-                                        st.success(
-                                            f"✅ Salesman berhasil diganti! Kode `{sal_id}` kini dipegang oleh **{fields_r['nama'].strip().upper()}**."
-                                        )
-                                        st.session_state.action_mode = None
-                                        st.cache_data.clear()
-                                        st.session_state.pop("salesman_df", None)
-                                        st.session_state.pop("_cached_dist", None)
-                                        st.session_state.pop("pjp_salesman_df", None)
-                                        st.session_state.pop("_pjp_cached_dist", None)
-                                        st.session_state.pop("pjp_salesman_all_df", None)
-                                        st.rerun()
+            if (salesman_lifecycle.ACTION_REPLACE in actions
+                    and st.session_state.action_mode == ("replace", sal_id)):
+                _render_replace_panel(row, selected_dist_code, selected_dist_name)
+            elif st.session_state.action_mode != ("replace", sal_id):
+                # Leaving the panel drops its unconfirmed review, so reopening it starts
+                # from a fresh read instead of a stale plan.
+                st.session_state.pop(f"replace_pending_{sal_id}", None)
 
             # ── Inline Deactivate Panel ───────────────────────────────────────
-            if st.session_state.action_mode == ("deactivate", sal_id):
+            if (salesman_lifecycle.ACTION_DEACTIVATE in actions
+                    and st.session_state.action_mode == ("deactivate", sal_id)):
                 with st.container(border=True):
                     st.markdown(f"#### ❌ Non-Aktifkan — `{sal_id}`")
                     st.warning(
@@ -3863,7 +4135,10 @@ if PAGES[selected_page] == "salesman":
                 "**Salesman pindahan dari distributor lain?** Jangan ditambahkan sebagai "
                 "salesman baru — itu akan membuat ID baru dan membuat satu orang punya dua ID. "
                 "Minta administrator memindahkannya lewat Admin → **🔀 Pindah Salesman** "
-                "agar Salesman ID lama tetap dipakai."
+                "agar Salesman ID lama tetap dipakai.\n\n"
+                "**Menggantikan salesman yang resign, atau orang lama kembali?** Jangan tambah "
+                "baru — pakai **🔄 Ganti** (orang baru memakai ID lama) atau **♻️ Aktifkan** "
+                "(orang yang sama) pada ID-nya di daftar di atas."
             )
             salesman_type_add = st.selectbox(
                 "Tipe Salesman *", SALESMAN_TYPES, key="add_type_bottom"
@@ -3887,9 +4162,23 @@ if PAGES[selected_page] == "salesman":
 
             if submitted_add:
                 errs = _validate_salesman_fields(fields_add)
+                # The same name already on this distributor's roster as a DEACTIVATED
+                # ID: adding it would mint a second ID for one person. Send the user to
+                # Aktifkan Kembali instead (the roster is the session copy; the write
+                # itself re-checks against fresh data).
+                reusable_ids = salesman_lifecycle.find_reusable_inactive_ids(
+                    st.session_state.salesman_df.to_dict("records"),
+                    fields_add["nama"], selected_dist_code)
                 if errs:
                     for e in errs:
                         st.error(e)
+                elif reusable_ids:
+                    st.error(
+                        f"**{sanitize_salesman_name(fields_add['nama'])}** sudah terdaftar di "
+                        f"distributor ini dengan ID nonaktif: {', '.join(f'`{i}`' for i in reusable_ids)}. "
+                        "Jangan membuat ID baru — tekan **♻️ Aktifkan** pada ID tersebut di daftar "
+                        "di atas (atau **🔄 Ganti** bila orangnya berbeda)."
+                    )
                 else:
                     sal_data_add = _build_salesman_data(
                         fields_add, dist_df, selected_dist_code, selected_dist_name
