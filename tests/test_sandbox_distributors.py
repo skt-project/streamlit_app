@@ -48,6 +48,32 @@ def test_on_through_a_secret():
     assert sd.enabled(secrets=_Secrets({sd.FLAG: True}), environ={}) is True
 
 
+def test_a_flag_pasted_at_the_end_of_secrets_toml_is_found_inside_its_table():
+    """TOML puts a `key = value` line that follows a [table] header INSIDE that table."""
+    pasted_last = _Secrets({"connections": {"bigquery": {"type": "service_account", sd.FLAG: "1"}},
+                            "admin": {"users": [{"username": "a"}]}})
+    assert sd.enabled(secrets=pasted_last, environ={}) is True
+    in_admin = _Secrets({"connections": {"bigquery": {"type": "x"}}, "admin": {sd.FLAG: "true"}})
+    assert sd.enabled(secrets=in_admin, environ={}) is True
+
+
+def test_a_nested_flag_obeys_the_same_value_rules_and_junk_is_ignored():
+    off = _Secrets({"connections": {"bigquery": {sd.FLAG: "0"}}})
+    assert sd.enabled(secrets=off, environ={}) is False
+    noisy = _Secrets({"a": "text", "b": ["x", "y"], "c": 3, "d": None, "e": {"f": {"g": "h"}}})
+    assert sd.enabled(secrets=noisy, environ={}) is False                  # no flag anywhere, no crash
+
+
+def test_the_search_is_bounded():
+    too_deep = _Secrets({"a": {"b": {"c": {"d": {"e": {sd.FLAG: "1"}}}}}})
+    assert sd.enabled(secrets=too_deep, environ={}) is False
+
+
+def test_a_top_level_flag_wins_over_a_nested_one():
+    both = _Secrets({sd.FLAG: "0", "t": {sd.FLAG: "1"}})
+    assert sd.enabled(secrets=both, environ={}) is False
+
+
 def test_a_missing_secrets_file_is_not_an_error_and_not_a_yes():
     assert sd.enabled(secrets=_Secrets(raising=True), environ={}) is False
     assert sd.enabled(secrets=_Secrets(raising=True), environ={sd.FLAG: "1"}) is True
@@ -97,14 +123,18 @@ def test_only_dst999_and_no_secret_in_the_module():
         assert forbidden not in text
 
 
-def test_the_app_wires_it_into_the_distributor_loader_and_nothing_writes_master():
+def test_the_flag_is_read_outside_the_cached_loader_and_nothing_writes_master():
+    """Inside the @st.cache_data loader a list cached before the flag was switched on kept
+    hiding DST999 until the process restarted; it must be applied after the cached call."""
     src = (ROOT / "salesman_pjp.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     loader = next(n for n in ast.walk(tree)
                   if isinstance(n, ast.FunctionDef) and n.name == "load_distributor_data")
-    body = ast.get_source_segment(src, loader)
-    assert "sandbox_distributors.with_sandbox_distributors" in body
-    assert "sandbox_distributors.enabled" in body
+    assert "sandbox_distributors" not in ast.get_source_segment(src, loader)
+    call = src.index("dist_df = load_distributor_data()")
+    wired = src.index("dist_df = sandbox_distributors.with_sandbox_distributors(")
+    assert call < wired < src.index("_DIST_SORTED = dist_df.sort_values")
+    assert "sandbox_distributors.enabled(" in src[wired:wired + 200]
     # master_distributor is only ever read: no DML against it anywhere in the app
     for verb in ("INSERT INTO `gt_schema.master_distributor", "UPDATE `gt_schema.master_distributor",
                  "DELETE FROM `gt_schema.master_distributor", "MERGE `gt_schema.master_distributor"):

@@ -268,14 +268,7 @@ def load_distributor_data() -> pd.DataFrame:
     df = client.query(query).to_dataframe()
     df["distributor_code"] = df["distributor_code"].astype(str).str.strip()
     df = df.drop_duplicates(subset=["distributor_code"]).reset_index(drop=True)
-    # DST999, a hard-coded trial distributor, only when PJP_TEST_DISTRIBUTORS is switched on
-    # (nothing is written to master_distributor). See sandbox_distributors.py.
-    try:
-        _sandbox_secrets = st.secrets
-    except Exception:  # noqa: BLE001
-        _sandbox_secrets = None
-    return sandbox_distributors.with_sandbox_distributors(
-        df, sandbox_distributors.enabled(_sandbox_secrets))
+    return df
 
 
 @st.cache_data(show_spinner="Memuat data toko dari Database...")
@@ -2387,6 +2380,17 @@ except Exception as e:  # noqa: BLE001
     st.error("Gagal memuat data distributor dari Database. "
              "Silakan muat ulang halaman atau hubungi administrator.")
     st.stop()
+
+# DST999, a hard-coded trial distributor, only while PJP_TEST_DISTRIBUTORS is switched on
+# (nothing is written to master_distributor; see sandbox_distributors.py). Applied HERE, after
+# the cached loader, so the flag is read on every run: inside the @st.cache_data function a list
+# cached before the flag was set would keep hiding DST999 until the process restarted.
+try:
+    _sandbox_secrets = st.secrets
+except Exception:  # noqa: BLE001
+    _sandbox_secrets = None
+dist_df = sandbox_distributors.with_sandbox_distributors(
+    dist_df, sandbox_distributors.enabled(_sandbox_secrets))
 
 _DIST_SORTED = dist_df.sort_values("distributor_name")
 DIST_LABELS = [

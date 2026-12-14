@@ -7,8 +7,11 @@ reports until someone removed it by hand. So the sandbox distributor lives here,
 and is appended to the list the login screen and the admin screens read.
 
 It is **off by default**. A real distributor must never see it in the login list. Turn it on
-with the flag `PJP_TEST_DISTRIBUTORS = "1"` (a top-level Streamlit secret or an environment
-variable). Without the flag `with_sandbox_distributors` returns the master list untouched.
+with the flag `PJP_TEST_DISTRIBUTORS = "1"` (a Streamlit secret or an environment variable;
+put it ABOVE the first `[table]` header of secrets.toml - it is also found inside a table, but
+the top is the correct place). Without the flag `with_sandbox_distributors` returns the master
+list untouched. The flag is read on every run, outside the cached master loader, so switching
+it on or off takes effect without clearing a cache.
 
 What it does NOT do: it carries no credentials. A login still needs an account row in
 `sfa_pjp_distributor_accounts` with a bcrypt hash, which an admin creates in the admin
@@ -34,13 +37,35 @@ SANDBOX_DISTRIBUTORS = (
 SANDBOX_CODES = frozenset(d["distributor_code"] for d in SANDBOX_DISTRIBUTORS)
 
 
-def _flag_on(source) -> bool:
-    if source is None:
-        return False
+def _find(source, depth):
+    """The flag's value in `source`, at the top level or inside a nested table (else None).
+
+    TOML puts every `key = value` line that follows a `[table]` header INSIDE that table. A flag
+    pasted at the end of secrets.toml therefore lands in the last table (for instance
+    `[connections.bigquery]`) instead of the top level, where a plain lookup never sees it.
+    """
     try:
         value = source.get(FLAG)
     except Exception:  # noqa: BLE001 - st.secrets raises when no secrets file exists
+        return None
+    if value is not None or depth <= 0:
+        return value
+    try:
+        children = list(source.values())
+    except Exception:  # noqa: BLE001
+        return None
+    for child in children:
+        if hasattr(child, "get") and hasattr(child, "values") and not isinstance(child, (str, bytes)):
+            found = _find(child, depth - 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _flag_on(source) -> bool:
+    if source is None:
         return False
+    value = _find(source, depth=3)
     return str(value if value is not None else "").strip().lower() in _TRUE
 
 

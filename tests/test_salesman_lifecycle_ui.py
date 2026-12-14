@@ -429,6 +429,30 @@ def test_dst999_appears_in_the_login_list_only_when_the_flag_is_on(bq):
     assert any("DST901" in o for o in options)                   # real distributors are untouched
 
 
+def test_switching_the_flag_on_works_with_a_warm_cache_and_off_again_without_a_restart(bq):
+    """The reported bug: the app had already cached the master list, the flag was then added to
+    the secrets, and DST999 never appeared. The flag must be read on every run."""
+    at = AppTest.from_file(str(SRC), default_timeout=90)
+    at.secrets["bigquery"] = {"dataset": "gt_schema"}
+    at.run()                                                      # cache warm, flag absent
+    assert not at.exception, [e.value for e in at.exception]
+    assert not any("DST999" in str(o) for sb in at.selectbox for o in sb.options)
+    at.secrets["PJP_TEST_DISTRIBUTORS"] = "1"
+    at.run()                                                      # same process, same cache
+    assert any("DST999" in str(o) for sb in at.selectbox for o in sb.options)
+    del at.secrets["PJP_TEST_DISTRIBUTORS"]
+    at.run()
+    assert not any("DST999" in str(o) for sb in at.selectbox for o in sb.options)
+
+
+def test_a_flag_pasted_inside_a_secrets_table_still_works(bq):
+    at = AppTest.from_file(str(SRC), default_timeout=90)
+    at.secrets["bigquery"] = {"dataset": "gt_schema", "PJP_TEST_DISTRIBUTORS": "1"}
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("DST999" in str(o) for sb in at.selectbox for o in sb.options)
+
+
 def test_a_dst999_session_reaches_kelola_salesman_with_an_empty_roster(bq):
     """The trial distributor has no mapping rows yet: the screen must open, not crash, and
     nothing may be written to BigQuery just by opening it."""
