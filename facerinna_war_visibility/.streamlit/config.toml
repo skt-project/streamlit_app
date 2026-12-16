@@ -1,0 +1,19 @@
+[theme]
+base = "light"
+primaryColor = "#1F6FEB"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f6f6f6"
+textColor = "#1f1f1f"
+
+[server]
+# Batas upload default (MB). Batas foto yang berlaku diatur [app] max_photo_mb di Secrets.
+maxUploadSize = 10
+
+[client]
+# Stack trace tidak ditampilkan ke pengguna; detail error masuk ke log server.
+showErrorDetails = "none"
+toolbarMode = "minimal"
+showSidebarNavigation = false
+
+[browser]
+gatherUsageStats = false
