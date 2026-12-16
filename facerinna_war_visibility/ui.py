@@ -12,6 +12,8 @@ import fields
 from photos import ACCEPTED_TYPES, PhotoError, human_size, inspect_photo, thumbnail
 
 _MARKDOWN = re.compile(r"([\\`*_\[\]<>#~$|])")
+PHOTO_UPLOAD, PHOTO_CAMERA = "Upload file", "Kamera langsung"
+_LAST_SOURCE = "photo_source"
 
 
 def md(text: str) -> str:
@@ -73,17 +75,29 @@ def _preview(data: bytes, max_bytes: int):
 
 
 def photo_input(*, key: str, max_mb: int) -> bytes | None:
-    """Unggah foto (wajib)."""
-    uploaded = st.file_uploader(required_mark("Foto", True), type=ACCEPTED_TYPES, max_upload_size=max_mb, key=key)
-    st.caption(f"Wajib: 1 foto JPG/PNG, maks {max_mb} MB.")
-    if uploaded is None:
+    """Foto (wajib): upload file atau jepret dari kamera. Hanya sumber yang sedang tampil yang dipakai."""
+    label = required_mark("Foto", True)
+    source_key = f"{key}_source"
+    if source_key not in st.session_state:  # key berganti tiap toko -> bawa pilihan terakhir user
+        st.session_state[source_key] = st.session_state.get(_LAST_SOURCE, PHOTO_UPLOAD)
+    source = st.radio(label, [PHOTO_UPLOAD, PHOTO_CAMERA], horizontal=True, key=source_key)
+    st.session_state[_LAST_SOURCE] = source
+    if source == PHOTO_CAMERA:
+        taken = st.camera_input(label, resolution="1080p", label_visibility="collapsed", key=f"{key}_camera")
+        st.caption("Izinkan akses kamera. Di HP, tap ikon putar kamera untuk memakai kamera belakang.")
+    else:
+        taken = st.file_uploader(
+            label, type=ACCEPTED_TYPES, max_upload_size=max_mb, label_visibility="collapsed", key=key
+        )
+        st.caption(f"Wajib: 1 foto JPG/PNG, maks {max_mb} MB.")
+    if taken is None:
         return None
-    data = uploaded.getvalue()
+    data = taken.getvalue()
     info, thumb, error = _preview(data, max_mb * 1024 * 1024)
     if error:
         st.error(error)
     else:
-        if thumb:
+        if thumb and source == PHOTO_UPLOAD:  # kamera sudah menampilkan hasil jepretannya sendiri
             st.image(thumb, width="stretch")
         parts = [f"{info.width}×{info.height}", human_size(info.size)]
         if info.taken_at:

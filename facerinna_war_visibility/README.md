@@ -13,7 +13,7 @@ Perilakunya mengikuti app `travel_pack_visibility`, tetapi master, spreadsheet h
 3. Pilih **Toko** (ketik kode atau nama). Toko yang belum submit tampil di atas, yang sudah bertanda ✅.
 4. Nama toko, kode, region, dan **SPV** tampil dari tracker. Nama SPV boleh dikoreksi (dan wajib diisi bila di
    tracker kosong).
-5. Unggah **foto** (wajib). Ada pratinjau sebelum dikirim.
+5. Isi **foto** (wajib): **Upload file** (default) atau **Kamera langsung**. Ada pratinjau sebelum dikirim.
 6. **Submit**. Form direset untuk toko berikutnya, dan Submission ID ditampilkan.
 
 Submit ulang untuk toko yang sama menambah baris baru dan foto baru; data lama tidak diubah.
@@ -238,6 +238,10 @@ ditambahkan di `MASTER_FIELDS` dan bisa dipakai lewat `source="store.<key>"`.
 
 Foto wajib untuk setiap submit.
 
+**Kamera langsung** memakai kamera browser (perlu HTTPS dan izin kamera). Di HP kamera depan terbuka dulu; ikon putar kamera
+memindahkan ke kamera belakang. Foto dari sini tidak memuat cap lokasi/waktu maupun GPS: bila itu dibutuhkan, jepret
+dengan aplikasi GPS camera lalu pakai **Upload file**.
+
 ```toml
 [storage]
 enabled = true
@@ -284,7 +288,7 @@ minta kenaikan kuota di Google Cloud Console.
 | Pesan / gejala | Penyebab dan perbaikan |
 |---|---|
 | `... belum dikonfigurasi` | isi `output_sheet_id` / `master_sheet_id` di `[app]` |
-| `penyimpanan foto ... belum dikonfigurasi` | isi `[storage] bucket`, `enabled = true` |
+| `penyimpanan foto ... belum bisa dipakai` | ikuti pesannya: `[storage] bucket` + `enabled = true`, atau key service account |
 | `format TOML salah` | cek tanda kutip; JSON key memakai `'''...'''` |
 | `Key service account tidak valid` | `private_key` terpotong; tempel ulang isi file JSON |
 | `Credential service account ditolak Google` | key sudah dihapus/diganti; buat key baru |

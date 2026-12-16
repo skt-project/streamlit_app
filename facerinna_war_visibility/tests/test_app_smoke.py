@@ -129,6 +129,20 @@ def test_submit_writes_one_row_and_resets_form(install):
     assert not at.file_uploader[0].value  # uploader direset
 
 
+def test_camera_source_replaces_uploader_and_is_remembered(install):
+    world = install()
+    at = pick(run(), store="ST001")
+    assert at.radio[0].value == "Upload file" and not at.get("camera_input")
+    at.radio[0].set_value("Kamera langsung").run()
+    assert not at.exception and at.get("camera_input") and not at.file_uploader
+    submit_button(at).click().run()  # belum menjepret
+    assert "Foto wajib" in at.error[0].value and world.bucket.objects == {}
+    store_box(at).set_value("ST002").run()
+    assert at.radio[0].value == "Kamera langsung" and at.get("camera_input")
+    at.radio[0].set_value("Upload file").run()
+    assert at.file_uploader and not at.get("camera_input")
+
+
 def test_submit_without_photo_is_refused(install):
     world = install()
     at = pick(run(), store="ST001")
