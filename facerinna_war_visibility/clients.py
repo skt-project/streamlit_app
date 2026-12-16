@@ -11,7 +11,9 @@ from typing import Any
 
 import google.auth
 import gspread
-from google.auth.exceptions import DefaultCredentialsError
+from google.auth import compute_engine
+from google.auth.exceptions import DefaultCredentialsError, RefreshError, TransportError
+from google.auth.transport.requests import Request
 from google.cloud import storage
 from google.oauth2 import service_account
 
@@ -49,7 +51,7 @@ def service_account_info(secrets: Mapping[str, Any], env: Mapping[str, str]) -> 
     table = secrets.get("gcp_service_account")
     if raw and str(raw).strip():
         info, where = _from_json(str(raw).strip(), "[google] service_account_json"), "[google] service_account_json"
-    elif table and table.get("private_key"):
+    elif table:  # blok yang tidak lengkap dilaporkan, bukan dilewati diam-diam
         info, where = dict(table), "[gcp_service_account]"
     elif env.get(ENV_JSON):
         info, where = _from_json(env[ENV_JSON], f"Environment {ENV_JSON}"), f"Environment {ENV_JSON}"
@@ -77,11 +79,18 @@ def load_credentials(secrets: Mapping[str, Any], env: Mapping[str, str], scopes:
         return creds, info.get("project_id"), info["client_email"]
     try:
         creds, project = google.auth.default(scopes=scopes)
-    except DefaultCredentialsError:
+        if isinstance(creds, compute_engine.Credentials):
+            # Akun bawaan server. Di hosting yang akunnya tidak bisa dipakai (mis. Streamlit Cloud) ini
+            # baru gagal belakangan dengan error yang menyesatkan, jadi dicoba sekarang.
+            creds.refresh(Request())
+            _ = creds.universe_domain
+    except (DefaultCredentialsError, RefreshError, TransportError):
+        sections = ", ".join(sorted(secrets)) or "tidak ada"  # hanya nama bagian, tidak pernah isinya
         raise ConfigError(
-            "Credential Google belum dikonfigurasi. Isi [google] service_account_json atau "
-            f"[gcp_service_account] di Secrets, atau set environment {ENV_JSON} / "
-            "GOOGLE_APPLICATION_CREDENTIALS."
+            "Credential Google belum dikonfigurasi: key service account tidak ditemukan (email saja tidak "
+            f"cukup). Bagian yang terbaca di Secrets: {sections}. Isi [google] service_account_json atau "
+            f"tambahkan blok [gcp_service_account], lalu Reboot app. Di server sendiri bisa juga memakai "
+            f"environment {ENV_JSON} / GOOGLE_APPLICATION_CREDENTIALS."
         ) from None
     return creds, project, getattr(creds, "service_account_email", "")
 

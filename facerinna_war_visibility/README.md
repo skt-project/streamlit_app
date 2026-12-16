@@ -123,6 +123,9 @@ Kredensial dibaca dari salah satu sumber ini, berurutan:
 3. Environment variable `GOOGLE_SERVICE_ACCOUNT_JSON`.
 4. Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS` atau `gcloud auth`).
 
+Di **Streamlit Cloud** wajib memakai nomor 1 atau 2. Email service account saja tidak cukup; yang dibutuhkan
+adalah isi file key JSON-nya. Nomor 4 hanya untuk komputer lokal atau server yang punya akun sendiri.
+
 ### Semua pengaturan `[app]`
 
 | Key | Default | Arti |

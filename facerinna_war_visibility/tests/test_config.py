@@ -230,6 +230,36 @@ def test_no_credentials_at_all(monkeypatch):
         clients.load_credentials({}, {}, [clients.SHEETS_SCOPE])
 
 
+def _platform_credentials(monkeypatch, refresh):
+    """google.auth.default() di server hosting: akun bawaan dari metadata server."""
+    creds = clients.compute_engine.Credentials()
+    monkeypatch.setattr(clients.google.auth, "default", lambda **_: (creds, None))
+    monkeypatch.setattr(clients.compute_engine.Credentials, "refresh", refresh)
+    monkeypatch.setattr(clients.compute_engine.Credentials, "universe_domain", property(lambda _: "googleapis.com"))
+    return creds
+
+
+def test_unusable_platform_account_means_key_is_missing(monkeypatch):
+    def refused(self, request):
+        raise clients.RefreshError("metadata")
+
+    _platform_credentials(monkeypatch, refused)
+    secrets = {"google": {"service_account_email": "sa@test.invalid"}, "storage": {"bucket": MARKER}}
+    with pytest.raises(ConfigError, match="key service account tidak ditemukan") as caught:
+        clients.load_credentials(secrets, {}, [clients.SHEETS_SCOPE])
+    assert "google, storage" in str(caught.value) and MARKER not in str(caught.value)
+
+
+def test_usable_platform_account_is_still_accepted(monkeypatch):
+    creds = _platform_credentials(monkeypatch, lambda self, request: None)
+    assert clients.load_credentials({}, {}, [clients.SHEETS_SCOPE])[0] is creds
+
+
+def test_incomplete_key_table_is_reported():
+    with pytest.raises(ConfigError, match="tidak lengkap: private_key"):
+        clients.service_account_info({"gcp_service_account": {"client_email": "a@b.invalid"}}, {})
+
+
 @pytest.mark.parametrize("value", ["googleapis.com", "GoogleAPIs.com", "googleapis.com ", "salah"])
 def test_universe_domain_in_secrets_is_ignored(value):
     """Nilai salah ketik membuat client Storage gagal; aplikasi ini hanya memakai googleapis.com."""
