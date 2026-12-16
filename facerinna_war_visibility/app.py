@@ -189,10 +189,15 @@ def main() -> None:
     st.set_page_config(page_title=cfg.title)
     st.title(cfg.title)
     if not be.photo_available:
-        st.error(
-            f"Foto wajib, tetapi penyimpanan foto (Google Cloud Storage) belum dikonfigurasi: {be.storage_problem}. "
+        fix = (
             "Admin: isi [storage] bucket dan enabled = true di Secrets, lalu beri service account role "
-            "Storage Object Creator pada bucket itu. Belum ada data yang bisa dikirim."
+            "Storage Object Creator pada bucket itu."
+            if cfg.storage.problem()
+            else "Isian [storage] sudah benar. Admin: periksa blok key service account di Secrets, lalu Reboot app."
+        )
+        st.error(
+            f"Foto wajib, tetapi penyimpanan foto (Google Cloud Storage) belum bisa dipakai: {be.storage_problem}. "
+            f"{fix} Belum ada data yang bisa dikirim."
         )
         st.stop()
 

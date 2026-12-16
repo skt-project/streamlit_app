@@ -230,6 +230,28 @@ def test_no_credentials_at_all(monkeypatch):
         clients.load_credentials({}, {}, [clients.SHEETS_SCOPE])
 
 
+@pytest.mark.parametrize("value", ["googleapis.com", "GoogleAPIs.com", "googleapis.com ", "salah"])
+def test_universe_domain_in_secrets_is_ignored(value):
+    """Nilai salah ketik membuat client Storage gagal; aplikasi ini hanya memakai googleapis.com."""
+    info = clients.service_account_info({"gcp_service_account": {**INFO, "universe_domain": value}}, {})
+    assert "universe_domain" not in info
+
+
+def test_storage_client_failure_is_named_without_content(monkeypatch):
+    fake_gc = FakeGC({})
+    fake_gc.set_timeout = lambda seconds: None
+
+    def broken_storage(**_):
+        raise ValueError(MARKER)
+
+    monkeypatch.setattr(clients, "load_credentials", lambda *_: (object(), "proj", "sa@test.invalid"))
+    monkeypatch.setattr(clients.gspread, "authorize", lambda creds: fake_gc)
+    monkeypatch.setattr(clients.storage, "Client", broken_storage)
+    be = clients.build_backends(make_secrets(), env={})
+    assert not be.photo_available
+    assert be.storage_problem == "client Storage gagal dibuat (ValueError)"
+
+
 @pytest.mark.parametrize("storage", [True, False])
 def test_build_backends_wires_storage_only_when_enabled(monkeypatch, storage):
     seen = {}

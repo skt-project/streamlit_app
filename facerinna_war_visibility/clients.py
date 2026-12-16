@@ -59,6 +59,9 @@ def service_account_info(secrets: Mapping[str, Any], env: Mapping[str, str]) -> 
     if missing:
         raise ConfigError(f"{where} tidak lengkap: {', '.join(missing)}.")
     info["private_key"] = str(info["private_key"]).replace("\\n", "\n")
+    # Aplikasi ini hanya memakai Google Cloud publik (URL gspread pun tetap googleapis.com). Nilai
+    # universe_domain yang salah ketik lolos untuk Sheets tetapi membuat client Storage gagal dibuat.
+    info.pop("universe_domain", None)
     return info
 
 
@@ -111,7 +114,9 @@ class _OpenOnce:
         return self._books[key]
 
 
-def build_services(cfg: AppConfig, gc: Any, storage_client: Any = None, account: str = "") -> Backends:
+def build_services(
+    cfg: AppConfig, gc: Any, storage_client: Any = None, account: str = "", storage_error: str = ""
+) -> Backends:
     """Rangkai layanan dari client yang sudah jadi (dipakai aplikasi dan test)."""
     account = account or cfg.service_account_email
     responses = ResponseSheet(
@@ -127,7 +132,7 @@ def build_services(cfg: AppConfig, gc: Any, storage_client: Any = None, account:
     if not problem and storage_client is not None:
         evidence = GcsEvidence(storage_client, cfg.storage.bucket, cfg.storage.prefix)
     elif not problem:
-        problem = "client storage tidak tersedia"
+        problem = f"client Storage gagal dibuat ({storage_error or 'penyebab tidak diketahui'})"
 
     master_books = _OpenOnce(gc)
 
@@ -168,11 +173,12 @@ def build_backends(secrets: Mapping[str, Any], env: Mapping[str, str] | None = N
     except Exception as exc:
         log.error("Client Sheets gagal dibuat: %s", exc.__class__.__name__)
         raise GoogleConnectionError("Tidak bisa membuat koneksi ke Google Sheets.") from None
-    storage_client = None
+    storage_client, storage_error = None, ""
     if use_storage:
         try:
             storage_client = storage.Client(project=project or None, credentials=creds)
-        except Exception as exc:  # aplikasi akan menampilkan pesan konfigurasi storage
-            log.error("Client Storage gagal dibuat: %s", exc.__class__.__name__)
+        except Exception as exc:  # aplikasi akan menampilkan nama errornya
+            storage_error = exc.__class__.__name__  # hanya nama: isi pesan bisa memuat potongan secret
+            log.error("Client Storage gagal dibuat: %s", storage_error)
     account = email if email and email != "default" else ""
-    return build_services(cfg, gc, storage_client, account)
+    return build_services(cfg, gc, storage_client, account, storage_error)
