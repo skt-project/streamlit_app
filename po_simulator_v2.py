@@ -615,6 +615,84 @@ def calculate_woi(stock, po_qty, avg_weekly_sales):
     return np.where(avg_weekly_sales > 0, (stock + po_qty) / avg_weekly_sales, 0)
 
 
+@st.cache_data(ttl=3600, show_spinner="Menghitung MOQ, Target SO/SI & Suggested Final...")
+def add_drill_extra_cols(agg: pd.DataFrame) -> pd.DataFrame:
+    """Tambah ASSORTMENT, MOQ, TARGET_SO, TARGET_SI, SUGGESTED_QTY_FINAL, WOI_STANDARD
+    ke tabel suggestion (logic sama dengan PO Simulator, PO Qty = 0)."""
+    out = agg.copy()
+    for c in ["ASSORTMENT", "SUPPLY_CONTROL", "MOQ", "TARGET_SO", "TARGET_SI", "SUGGESTED_QTY_FINAL", "WOI_STANDARD"]:
+        out[c] = np.nan if c not in ("ASSORTMENT", "SUPPLY_CONTROL") else ""
+    moq_df = check_moq()
+    moq_map = ({} if moq_df.empty else
+               moq_df.assign(sku=moq_df["sku"].astype(str).str.strip().str.upper())
+                     .set_index("sku")["MOQ"].to_dict())
+    parts = []
+    for dist in out["DISTRIBUTOR"].unique():
+        skus = tuple(sorted(out.loc[out["DISTRIBUTOR"] == dist, "SKU"].astype(str).str.upper().unique()))
+        st_df = get_stock_data(dist, skus)
+        if st_df.empty:
+            continue
+        st_df = st_df.rename(columns={"sku": "Customer SKU Code"}).copy()
+        st_df["Customer SKU Code"] = st_df["Customer SKU Code"].astype(str).str.strip().str.upper()
+        st_df = st_df[st_df["Customer SKU Code"].isin(skus)].copy()
+        st_df["PO Qty"] = 0
+        for fc in ["total_stock", "buffer_plan_by_lm_qty_adj", "remaining_allocation_qty_region"]:
+            st_df[fc] = pd.to_numeric(st_df[fc], errors="coerce").fillna(0)
+        st_df = st_df[st_df["buffer_plan_by_lm_qty_adj"] > 0].copy()
+        if st_df.empty:
+            continue
+        code = ""
+        if "distributor_code" in st_df.columns and st_df["distributor_code"].notna().any():
+            code = str(st_df["distributor_code"].dropna().iloc[0]).strip().upper()
+        t_new = get_target_so_new(dist)
+        t_old = get_target_so(code, datetime.now().month, data_type=TARGET_SO_DATA_TYPE) if code else pd.DataFrame()
+        tp = [t[["sku", "target_so"]] for t in (t_new, t_old) if t is not None and not t.empty]
+        target_df = (pd.concat(tp, ignore_index=True).groupby("sku", as_index=False)["target_so"].max()
+                     if tp else pd.DataFrame(columns=["sku", "target_so"]))
+        st_df = apply_oos_sellout_logic(
+            st_df, target_df,
+            actual_so_df=get_actual_so(code) if code else pd.DataFrame(),
+            target_si_df=get_target_si(code, datetime.now().month) if code else pd.DataFrame(),
+            actual_si_df=get_actual_si(code) if code else pd.DataFrame())
+        # Supply Control: sama dengan PO Simulator (blank -> UNAVAILABLE, STOP_PO_BB, SKU khusus region)
+        sc = st_df["supply_control_status_gt"].astype(str).str.strip()
+        sc = sc.where(~sc.str.lower().isin(["", "nan", "none", "null", "<na>"]), "UNAVAILABLE")
+        _nm = get_sku_data(skus)
+        _bb = set()
+        if not _nm.empty:
+            _bb = set(_nm.loc[_nm["product_name"].astype(str).str.lower().str.contains("bodibreze", na=False),
+                              "sku"].astype(str).str.strip().str.upper())
+        _stop_bb = {s.strip().upper() for s in STOP_PO_BB}
+        sc[st_df["Customer SKU Code"].isin(_stop_bb - _bb)] = "Stop PO"
+        for _sku, _regs in _STOP_PO_SKU_ALLOWED_REGION.items():
+            _ok = st_df["region"].astype(str).str.upper().isin([r.upper() for r in _regs])
+            sc[(st_df["Customer SKU Code"] == _sku) & ~_ok] = "Stop PO"
+        st_df["_sc"] = sc
+        _stop_set = ["STOP PO", "DISCONTINUED", "OOS", "UNAVAILABLE"]
+
+        def _pick_sc(s):
+            # kalau ada region yang masih aktif, pakai status aktif itu; kalau semua stop, pakai status stop-nya
+            act = s[~s.str.upper().isin(_stop_set)]
+            return act.iloc[0] if len(act) else s.iloc[0]
+
+        g = (st_df.groupby("Customer SKU Code", as_index=False)
+             .agg(SUPPLY_CONTROL=("_sc", _pick_sc),
+                  ASSORTMENT=("assortment", "first"),
+                  TARGET_SO=("target_so", "first"),
+                  TARGET_SI=("target_si", "first"),
+                  SUGGESTED_QTY_FINAL=("sugg_qty_final", "sum"),
+                  WOI_STANDARD=("woi_standard", "first")))
+        g["DISTRIBUTOR"] = dist
+        parts.append(g.rename(columns={"Customer SKU Code": "SKU"}))
+    if parts:
+        ex = pd.concat(parts, ignore_index=True)
+        out = out.drop(columns=["ASSORTMENT", "SUPPLY_CONTROL", "TARGET_SO", "TARGET_SI", "SUGGESTED_QTY_FINAL", "WOI_STANDARD"])
+        out["SKU"] = out["SKU"].astype(str).str.upper()
+        out = out.merge(ex, on=["DISTRIBUTOR", "SKU"], how="left")
+    out["MOQ"] = out["SKU"].astype(str).str.strip().str.upper().map(moq_map).astype(float)
+    return out.sort_values(["DISTRIBUTOR", "SKU"]).reset_index(drop=True)
+
+
 #===modifikasi ST dari Distri baru===== (INFO)
 # Fungsi ini = get_max_monthly_st_ytd ASLI (isi TIDAK diubah), namanya diganti jadi _get_max_monthly_st_ytd_bq.
 # get_max_monthly_st_ytd sekarang wrapper di blok "modifikasi ST dari Distri baru" tepat di bawahnya.
@@ -1877,7 +1955,7 @@ def _render_pi_validation():
     </style>
     """, unsafe_allow_html=True)
 
-    _NOTE_OPTIONS = ["Mapping PI by RSA", "Others","Not mapped"]
+    _NOTE_OPTIONS = ["Not mapped", "Mapping PI by RSA", "Others"]
 
     _dist_opts = sorted(anomaly_df["distributor_name"].astype(str).str.strip().str.upper().unique())
     _month_series = pd.to_datetime(anomaly_df["record_date"], errors="coerce").dt.strftime("%Y-%m")
@@ -4421,8 +4499,9 @@ with st.container(border=True):
                     st.session_state["distri"] = _new_dist
                     st.rerun()
     with drill_col2:
-        brand_options = get_brand_list()
-        drill_brand = st.selectbox("Filter Brand", options=["All"] + brand_options, key="drill_brand")
+        _brand_btn = st.radio("Filter Brand", options=["All", "NXP", "BODIBREZE", "G2G"],
+                              horizontal=True, key="drill_brand")
+        drill_brand = {"NXP": "NEXTPRIME"}.get(_brand_btn, _brand_btn)
 
     if drill_dist and any(d != "(Pilih Distributor)" for d in drill_dist):
         drill_df = get_distributor_suggestions(drill_dist, drill_brand)
@@ -4435,8 +4514,9 @@ with st.container(border=True):
                               CURRENT_WOI=("CURRENT_WOI","first"),
                               WOI_AFTER_PO=("WOI_AFTER_PO","first"),
                               STATUS_ALOKASI=("STATUS_ALOKASI","first"))
-                         .sort_values(["DISTRIBUTOR","SUGGESTION_QTY"], ascending=[True,False])
+                         .sort_values(["DISTRIBUTOR","SKU"], ascending=[True,True])
                          .reset_index(drop=True))
+            drill_agg = add_drill_extra_cols(drill_agg)
             drill_skus = drill_agg["SKU"].astype(str).str.upper().tolist()
             drill_names = get_sku_data(tuple(drill_skus))
             if not drill_names.empty:
@@ -4448,11 +4528,12 @@ with st.container(border=True):
             else:
                 drill_agg["PRODUCT_NAME"] = ""
 
-            display_cols = [c for c in ["DISTRIBUTOR","SKU","PRODUCT_NAME","SUGGESTION_QTY","CURRENT_WOI","WOI_AFTER_PO","REMAINING_ALLOCATION","STATUS_ALOKASI"] if c in drill_agg.columns]
+            display_cols = [c for c in ["DISTRIBUTOR","SKU","PRODUCT_NAME","SUPPLY_CONTROL","ASSORTMENT","WOI_STANDARD","SUGGESTION_QTY","SUGGESTED_QTY_FINAL","MOQ","TARGET_SO","TARGET_SI","CURRENT_WOI","WOI_AFTER_PO","REMAINING_ALLOCATION","STATUS_ALOKASI"] if c in drill_agg.columns]
             tbl_df = drill_agg[display_cols].copy()
-            for col in ["SUGGESTION_QTY","REMAINING_ALLOCATION"]:
+            for col in ["SUGGESTION_QTY","REMAINING_ALLOCATION","MOQ","TARGET_SO","TARGET_SI","SUGGESTED_QTY_FINAL"]:
                 if col in tbl_df.columns:
                     tbl_df[col] = tbl_df[col].apply(lambda x: int(x) if pd.notna(x) else 0)
+            tbl_df = tbl_df.rename(columns={"SUGGESTION_QTY": "SUGGESTED_BUFFER"})
 
             def _highlight_alokasi(val):
                 if val == "Reject by Steve": return "background-color:#FFB6C1;color:#8B0000;font-weight:600;"
@@ -4460,11 +4541,30 @@ with st.container(border=True):
                 elif val == "Alokasi Habis": return "background-color:#FADBD8;color:#922B21;font-weight:600;"
                 return ""
 
-            fmt_dict = {c: "{:.2f}" for c in ["CURRENT_WOI","WOI_AFTER_PO"] if c in tbl_df.columns}
+            fmt_dict = {c: "{:.2f}" for c in ["CURRENT_WOI","WOI_AFTER_PO","WOI_STANDARD"] if c in tbl_df.columns}
+            _STOP_SC = ("STOP PO", "DISCONTINUED", "OOS", "UNAVAILABLE")
+
+            def _highlight_stop_row(row):
+                if str(row.get("SUPPLY_CONTROL", "")).upper() in _STOP_SC:
+                    return ["background-color:#FFC7CE;color:#9C0006;"] * len(row)
+                return [""] * len(row)
+
+            styled_tbl = tbl_df.style.format(fmt_dict)
+            if "SUPPLY_CONTROL" in tbl_df.columns:
+                styled_tbl = styled_tbl.apply(_highlight_stop_row, axis=1)
+            _tgt_cols = [c for c in ["TARGET_SO", "TARGET_SI"] if c in tbl_df.columns]
+            if _tgt_cols:
+                styled_tbl = styled_tbl.map(
+                    lambda v: "background-color:#E2F5D8;color:#2E6B1F;font-weight:600;" if pd.notna(v) and v > 0 else "",
+                    subset=_tgt_cols)
             if "STATUS_ALOKASI" in tbl_df.columns:
-                styled_tbl = tbl_df.style.map(_highlight_alokasi, subset=["STATUS_ALOKASI"]).format(fmt_dict)
-            else:
-                styled_tbl = tbl_df.style.format(fmt_dict)
+                styled_tbl = styled_tbl.map(_highlight_alokasi, subset=["STATUS_ALOKASI"])
+            st.markdown(
+                "<div style='color:#888;font-size:0.72rem;font-style:italic;line-height:1.3;margin-bottom:6px;'>"
+                "<b style='color:#000;'>SUGGESTED_QTY_FINAL</b> = angka terbesar (max) dari: Suggested QTY SO (max dari <b style='color:#000;'>SUGGESTED_BUFFER</b> dan <b style='color:#000;'>TARGET_SO</b> bersih dikurangi stock), "
+                "Suggested QTY SI (max dari <b style='color:#000;'>SUGGESTED_BUFFER</b> dan <b style='color:#000;'>TARGET_SI</b> bersih dikurangi stock), dan <b style='color:#000;'>SUGGESTED_BUFFER</b>. "
+                "Target bersih = Target - Actual MTD. Kalau <b style='color:#000;'>REMAINING_ALLOCATION</b> > 0, SO/SI dibatasi maksimal sebesar alokasi."
+                "</div>", unsafe_allow_html=True)
             st.dataframe(styled_tbl, use_container_width=True, hide_index=True)
 
             # Export
@@ -4478,6 +4578,23 @@ with st.container(border=True):
                     cell.fill = hdr_fill; cell.font = hdr_font
                     cell.alignment = Alignment(horizontal='center', vertical='center')
                 hdrs_exp = {c.value: c.column for c in ws_exp[1]}
+                sc_col = hdrs_exp.get("SUPPLY_CONTROL")
+                if sc_col:
+                    stop_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+                    for r in range(2, ws_exp.max_row+1):
+                        if str(ws_exp.cell(row=r, column=sc_col).value or "").upper() in _STOP_SC:
+                            for c in range(1, ws_exp.max_column+1):
+                                ws_exp.cell(row=r, column=c).fill = stop_fill
+                                ws_exp.cell(row=r, column=c).font = Font(color="9C0006")
+                green_fill = PatternFill(start_color="E2F5D8", end_color="E2F5D8", fill_type="solid")
+                for _tc in ("TARGET_SO", "TARGET_SI"):
+                    _tcol = hdrs_exp.get(_tc)
+                    if _tcol:
+                        for r in range(2, ws_exp.max_row+1):
+                            _v = ws_exp.cell(row=r, column=_tcol).value
+                            if isinstance(_v, (int, float)) and _v > 0:
+                                ws_exp.cell(row=r, column=_tcol).fill = green_fill
+                                ws_exp.cell(row=r, column=_tcol).font = Font(color="2E6B1F", bold=True)
                 alok_col = hdrs_exp.get("STATUS_ALOKASI")
                 if alok_col:
                     alok_blue = PatternFill(start_color="D6EAF8", end_color="D6EAF8", fill_type="solid")
