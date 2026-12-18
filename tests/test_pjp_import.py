@@ -38,8 +38,8 @@ _WANTED = {
     "_header_font", "_note_font", "_req_font", "_center", "_vcenter",
     "build_salesman_lookup", "build_store_lookup", "_is_empty",
     "_get_unique_distributors", "validate_row_completeness", "validate_pjp_df",
-    "_extract_combo_key", "read_template_sheet", "normalize_phone_id",
-    "_PJP_COL_MAP",
+    "_extract_combo_key", "read_template_sheet", "parse_template_frame",
+    "normalize_phone_id", "_PJP_COL_MAP",
 }
 
 
