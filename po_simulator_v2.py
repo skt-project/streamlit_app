@@ -265,7 +265,7 @@ def get_sku_data(sku_list) -> pd.DataFrame:
 # Setelah ganti list, clear cache (menu Streamlit "Clear cache" / tekan C)
 # atau restart app, supaya perubahan langsung terlihat.
 # =====================================================================
-NPD_ALLOC_SKUS = ["G2G-493", "G2G-303"]   # periode: bulan ini
+NPD_ALLOC_SKUS = []   # periode: bulan ini
 
 
 def _npd_sku_filter_sql(col: str = "sku") -> str:
@@ -2453,18 +2453,28 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
 
     st.markdown(f"""<div class="pipeline-step active"><span class="step-number">{final_step+2}</span><strong>Product Code yang Harus Dihapus</strong></div>""", unsafe_allow_html=True)
 ####################KHUSUS SULAWESI 1
+    # Hanya SKU dari file PO (bukan baris kuning / Additional Suggestion, is_po_sku=False)
+    if "is_po_sku" in final_disp.columns:
+        _po_only = (final_disp["is_po_sku"] == True).reindex(img_df.index).fillna(False).astype(bool)
+    else:
+        _po_only = pd.Series(True, index=img_df.index)
+    stop_df_po = img_df[stop_mask & _po_only].reset_index(drop=True)
+    _ns_po = _po_only.reindex(non_stop_df.index).fillna(False).astype(bool)
+    steve_df_po = non_stop_df[steve_mask & _ns_po].reset_index(drop=True)
+    sul1_df_po = non_stop_df[sul1_mask & _ns_po].reset_index(drop=True)
+
     pairs = []
-    if "SKU" in stop_df.columns and "Supply Control" in stop_df.columns:
-        _stop_pairs = stop_df[["Distributor", "SKU", "Supply Control"]].rename(columns={"Supply Control": "Remark"})
-        if "Remark" in stop_df.columns:
-            _price_na = stop_df["Remark"].astype(str).str.strip().str.lower().eq("price not available yet")
+    if "SKU" in stop_df_po.columns and "Supply Control" in stop_df_po.columns:
+        _stop_pairs = stop_df_po[["Distributor", "SKU", "Supply Control"]].rename(columns={"Supply Control": "Remark"})
+        if "Remark" in stop_df_po.columns:
+            _price_na = stop_df_po["Remark"].astype(str).str.strip().str.lower().eq("price not available yet")
             _stop_pairs.loc[_price_na.values, "Remark"] = "Price Not Available Yet"
         pairs.append(_stop_pairs)
-    if "SKU" in steve_df.columns and "Remark" in steve_df.columns:
-        pairs.append(steve_df[["Distributor", "SKU", "Remark"]])
+    if "SKU" in steve_df_po.columns and "Remark" in steve_df_po.columns:
+        pairs.append(steve_df_po[["Distributor", "SKU", "Remark"]])
 
-    if "SKU" in sul1_df.columns and "Remark" in sul1_df.columns:
-        pairs.append(sul1_df[["Distributor", "SKU", "Remark"]])
+    if "SKU" in sul1_df_po.columns and "Remark" in sul1_df_po.columns:
+        pairs.append(sul1_df_po[["Distributor", "SKU", "Remark"]])
 
     if not pairs:
         st.info("Tidak ada product code yang perlu dihapus.")
