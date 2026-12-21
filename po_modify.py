@@ -385,6 +385,19 @@ for row_start in range(0, len(uploaded_files), cols_per_row):
                     sku_col = _detect_col(df, _SKU_KEYWORDS)
                     qty_col = _detect_col(df, _QTY_KEYWORDS)
 
+                    # Kolom tidak terdeteksi via alias -> user bisa pilih manual lewat dropdown
+                    _pick_opts = ["(Pilih kolom)"] + [str(c) for c in df.columns]
+                    if not sku_col:
+                        _p = st.selectbox("⚠️ Kolom SKU tidak terdeteksi — pilih kolom SKU",
+                                          _pick_opts, key=f"check_skupick_{fi}")
+                        if _p != "(Pilih kolom)":
+                            sku_col = _p
+                    if not qty_col:
+                        _p = st.selectbox("⚠️ Kolom QTY tidak terdeteksi — pilih kolom QTY",
+                                          _pick_opts, key=f"check_qtypick_{fi}")
+                        if _p != "(Pilih kolom)":
+                            qty_col = _p
+
                     missing = []
                     if not sku_col:
                         missing.append("SKU")
