@@ -3398,6 +3398,19 @@ def _file_upload_section(page_key: str):
                     except Exception:
                         pass
 
+                # Kalau alias QTY tidak ditemukan -> user pilih kolom QTY manual lewat dropdown
+                if not (is_kalbar_mode and kalbar_submode == "sku_qty_only"):
+                    _qty_aliases = set(_COL_ALIASES["QTY"])
+                    if not any(_norm_col(c) in _qty_aliases for c in df_preview.columns):
+                        _qty_opts = ["(Pilih kolom QTY)"] + [str(c) for c in df_preview.columns]
+                        _qty_manual = st.selectbox(
+                            "⚠️ Kolom QTY tidak terdeteksi — pilih kolom QTY manual",
+                            options=_qty_opts, key=f"qtymanual_{key_suf}")
+                        if _qty_manual != "(Pilih kolom QTY)":
+                            df_f = df_f.rename(columns={c: "QTY" for c in df_f.columns if str(c) == _qty_manual})
+                            df_preview = df_preview.rename(columns={c: "QTY" for c in df_preview.columns if str(c) == _qty_manual})
+                            st.caption(f"✅ QTY diambil dari kolom **{_qty_manual}**")
+
                 override_note = " (manual)" if hrow_overridden else " (auto)"
                 with st.expander(
                     f"👁 Lihat isi · header row {hrow+1}{override_note} · {len(df_preview)} baris × {df_preview.shape[1]} kolom",
