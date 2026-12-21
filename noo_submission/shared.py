@@ -12,11 +12,11 @@ import streamlit as st
 from google.cloud import bigquery
 from google.oauth2 import service_account
 
-# ─────────────────────────────── ZONA & PENGGUNA ──────────────────────────────
+# ZONA & PENGGUNA
 ZONA_WAKTU = ZoneInfo("Asia/Jakarta")
 PENGGUNA   = "Shaltsa"
 
-# ─────────────────────────────── GOOGLE SHEETS ────────────────────────────────
+# GOOGLE SHEETS
 HISTORY_GENERATOR = "https://docs.google.com/spreadsheets/d/1O5En6dz8AU5H6LEQCm2MGIxIF89VNv10Ehu96C26B7U/edit?gid=265011411#gid=265011411"
 SHEET_DISTRI      = "Distributor Mapping!A2:H"
 FILE_PREFIX_ID    = os.path.join(os.path.dirname(__file__), "Prefix id.xlsx")
@@ -25,7 +25,7 @@ SHEET_HISTORY     = "history!A1:G"
 SHEET_PRODUCT     = "Product Mapping!A2:B"
 SHEET_SALES       = "Sales Mapping"
 
-# ─────────────────────────────── SUPABASE ─────────────────────────────────────
+# SUPABASE
 # URL & key dibaca dari .streamlit/secrets.toml (lokal, sudah di-gitignore) atau Secrets di hosting. Jangan ditulis di kode.
 def _baca_kredensial_supabase() -> tuple:
     try:
@@ -64,7 +64,7 @@ _SB_HEADERS = {
     "Prefer":        "return=representation",
 }
 
-# ─────────────────────────────── TABLE NAMES ──────────────────────────────────
+# TABLE NAMES
 TABLE_SUBMIT_NOO   = "INPUT_NOO"
 TABLE_RIWAYAT      = "riwayat_noo"
 TABLE_HISTORY_NOO  = "NOO_GENERATOR_ID"
@@ -72,7 +72,7 @@ TABLE_SKU_MAPPING  = "sku_mapping"
 BQ_MASTER_STORE    = "gt_schema.master_store_database_basis"
 BQ_KOLOM_KODE_TOKO = "reference_id_g2g"   # = Customer Store Code (kode toko dari distributor, mis. DST036XXX)
 
-# ─────────────────────────────── VALIDASI ─────────────────────────────────────
+# VALIDASI
 # >>> DAFTAR STATUS DROPDOWN "Validation" (Store Validation) <<<
 # Urutan 0 dan 1 JANGAN diubah (dipakai sebagai STATUS_VALID / STATUS_REVIEW). Status baru ditambah di belakang.
 KOLOM_VALIDASI = ["Generate ID", "Need Review", "Existing", "DMS Done", "DMS & Basis Done"]   # HANYA 5 status, jangan tambah
@@ -198,7 +198,7 @@ def warnai_validasi(v):
     return WARNA_VALIDASI.get(v, "")
 
 
-# ─────────────────────────────── STORE TYPES & KOTA ──────────────────────────
+# STORE TYPES & KOTA
 DATA_STORE_TYPE = [
     {"Channel": "GT",  "Store Type": "Cosmetic Store"},
     {"Channel": "GT",  "Store Type": "Retail Store"},
@@ -303,7 +303,7 @@ CITY = [
     "Melawi","Mempawah","Sambas","Sanggau","Sekadau","Sintang","Kota Pontianak","Kota Singkawang",
 ]
 
-# ─────────────────────────────── KOLOM NOO ────────────────────────────────────
+# KOLOM NOO
 KOLOM_NOO_OUTPUT = [
     "Store ID","Store Name","Channel","Customer Code","Customer Branch Code",
     "Customer Store Code","Customer Store Name","City","Store Address","Longitude",
@@ -350,12 +350,18 @@ MAPPING_KOLOM_NOO = {
 }
 KOLOM_KUNCI_UNIK_NOO = "Customer Store ID"
 
-# ─────────────────────────────── KOLOM SKU ────────────────────────────────────
+# KOLOM SKU
 KOLOM_SKU_OUTPUT = [
     "Customer Code","Customer Name","Product","Product Chinese Short Name",
     "Product English Name","Customer Product Code","Customer Product Name",
     "Specification","Barcode","Description",
 ]
+# >>> TEMPAT ADJUST KOLOM SKU MAPPING <<<
+# Kiri = kolom output (template SKU Mapping), kanan = nama kolom di file upload.
+# Kalau ada file baru dengan nama kolom beda, ubah nama di sisi KANAN (atau tambah alias).
+# Kolom file yang dipakai sekarang: Customer Code, Customer Name, Customer SKU Code, Customer SKU Name
+# (file "Distributor Stock_S3 ... Export Result" memakai kolom yang sama -> TIDAK ada perubahan di sini).
+# Kolom kunci unik SKU ada di KOLOM_KUNCI_UNIK_SKU; kolom alasan gagal ada di KEMUNGKINAN_KOLOM_KETERANGAN_FAILURE.
 MAPPING_KOLOM_SKU = {
     "Customer Code":             "Customer Code",
     "Customer Name":             "Customer Name",
@@ -369,18 +375,25 @@ MAPPING_KOLOM_SKU = {
     "Description":               None,
 }
 KOLOM_KUNCI_UNIK_SKU = "Customer SKU Code"
+# >>> TEMPAT ADJUST NAMA KOLOM "FAILURE REASON" <<<
+# Tambah nama kolom alasan gagal di list ini kalau ada file dengan nama kolom baru.
+# (Pencarian aslinya longgar lewat _kolom_failure_cocok: nama mengandung "failure reason" / "失败原因".)
 KEMUNGKINAN_KOLOM_KETERANGAN_FAILURE = [
     "失败原因\nFailure Reasons",
     "失败原因",
     "Failure Reasons",
 ]
 KATA_KUNCI_NOO = "Store not exist, Please config Store mapping"
+# [EDIT 21 Des 2026] KATA_KUNCI_SKU: dari string tunggal -> list. Baris yang failure reason-nya
+# mengandung SALAH SATU frasa di bawah masuk ke SKU Mapping (dipakai di pivot_sku_mapping).
+# Frasa ke-2 ditambah utk file "Distributor Stock_S3 ... Export Result" (kolom sama, alasan beda).
+# Kalau SKU Mapping tiba-tiba kosong / error, cek list ini & pivot_sku_mapping.
 KATA_KUNCI_SKU = [
     "SKU not exist, Please config SKU mapping",
     "Please input the correct customer sku code",
 ]
 
-# ─────────────────────────────── KOLOM TAMPIL (untuk app_main) ────────────────
+# KOLOM TAMPIL (untuk app_main)
 KOLOM_DISTRI = [
     "distributor_company_name","Distributor Name","Status",
     "Area / Coverage","Area Coverage for NOO","Region",
@@ -447,9 +460,7 @@ KOLOM_SKU_STAGED = [
 ] + KOLOM_SKU_OPSIONAL
 KOLOM_SKU_TAMPIL = [c for c in KOLOM_SKU_STAGED if c not in KOLOM_SKU_OPSIONAL]
 
-# ═════════════════════════════════════════════════════════════════════════════
 # SUPABASE HELPERS
-# ═════════════════════════════════════════════════════════════════════════════
 
 def sb_insert(table: str, row):
     try:
@@ -662,9 +673,7 @@ def sb_cari_duplikat_kode_sku(table: str, pasangan):
     return ditemukan, gagal_cek
 
 
-# ══════════════════════════════════════════════
 # CACHE "STALE-WHILE-REVALIDATE": halaman tidak pernah menunggu fetch ulang setelah TTL habis
-# ══════════════════════════════════════════════
 import copy as _copy
 import threading as _threading
 import time as _time
@@ -796,9 +805,7 @@ def sb_max_angka_store_id() -> dict:
             break
         start += step
     return hasil
-# ═════════════════════════════════════════════════════════════════════════════
 # GOOGLE SHEETS LOADERS
-# ═════════════════════════════════════════════════════════════════════════════
 
 def _id_spreadsheet(url_atau_id: str) -> str:
     m = re.search(r"/d/([a-zA-Z0-9_-]+)", url_atau_id)
@@ -887,7 +894,7 @@ def max_angka_per_prefix() -> dict:
             hasil[prefix] = max(hasil.get(prefix, 0), int(angka_str))
     return hasil
 
-# ─────────────────────────────── DATA MERGE (ID yang sudah pernah dipakai) ────
+# DATA MERGE (ID yang sudah pernah dipakai)
 # >>> SUMBER TAMBAHAN Store ID existing (selain BigQuery & Supabase) <<<
 # Tiap baris = (link/ID spreadsheet, nama tab, nama kolom header berisi Store ID). Mau tambah/kurangi sumber: edit daftar ini.
 # Spreadsheet harus bisa dibaca lewat link (sama seperti Distributor Mapping yang sudah dipakai app).
@@ -992,7 +999,7 @@ def muat_distri_code_map() -> dict:
         hasil[h] = {"distributor": nama, "company_code": g}
     return hasil
 
-# ── Region (Region 1..5) = kolom J sheet "Distributor Mapping" (A: company name, B: Distributor Name, H: kode distributor).
+# Region (Region 1..5) = kolom J sheet "Distributor Mapping" (A: company name, B: Distributor Name, H: kode distributor).
 #    Dipakai untuk filter Region di semua dashboard. Berbeda dengan kolom F ("Region" geografis, mis. East Java).
 def _nk_region(s) -> str:
     return re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
@@ -1034,7 +1041,7 @@ def region_grup(nama_distributor: str) -> str:
     cocok = [k for k in m if n.startswith(k) or k.startswith(n)]
     return m[max(cocok, key=len)] if cocok else ""
 
-# ── Area = kolom F sheet "Distributor Mapping" (mis. "Southern East Java"), di-lookup lewat NAMA distributor (kolom B).
+# Area = kolom F sheet "Distributor Mapping" (mis. "Southern East Java"), di-lookup lewat NAMA distributor (kolom B).
 @st.cache_data(ttl=600, show_spinner=False)
 def muat_area_map() -> dict:
     df = pd.read_csv(_url_distri_mapping(), dtype=str).fillna("")
@@ -1283,9 +1290,7 @@ def input_spv_sales(distri: str, kunci: str, c_spv, c_sales, lookup: dict) -> tu
                                   key=f"{kunci}_sales_{spv}", disabled=not spv)
     return spv, sales
 
-# ═════════════════════════════════════════════════════════════════════════════
 # UTILITY FUNCTIONS
-# ═════════════════════════════════════════════════════════════════════════════
 
 def ke_wib_naive(s: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(s):
@@ -1488,7 +1493,7 @@ def noo_row_ke_supabase(row: pd.Series, waktu_submit: str, remark_existing: str 
         data["Remark"] = f"{remark_existing} | {remark_lama}" if remark_lama else remark_existing
     return data
 
-# ─────────────────────────────── KIRIM NOO KE GOOGLE SHEET ────────────────────
+# KIRIM NOO KE GOOGLE SHEET
 # Spreadsheet tujuan salinan data NOO Submission (sheet "test"). Spreadsheet harus di-share (Editor) ke
 # noo-spreadsheet@project-noo-515103.iam.gserviceaccount.com.
 # >>> GANTI LINK SPREADSHEET DI SINI <<<
@@ -1611,7 +1616,7 @@ def update_generate_id_di_sheet(items: list) -> tuple:
         _noo_worksheet.clear()
         return False, f"{type(e).__name__}: {e}"
 
-# ─────────────────────────────── KUNCI GENERATE ID (Streamlit <-> Apps Script) ─
+# KUNCI GENERATE ID (Streamlit <-> Apps Script)
 # Tab "LOCK" di spreadsheet NOO: tiap sesi Streamlit yang punya ID BELUM tersimpan menulis 1 baris (owner, waktu UTC, user).
 # Apps Script harus berhenti (return) selama ada baris yang umurnya < NOO_LOCK_MENIT menit. Baris dihapus setelah Save /
 # Refresh; baris yang lebih tua dari batas dianggap basi (supaya script tidak macet selamanya kalau browser ditutup).
@@ -1671,7 +1676,7 @@ def kunci_generate_lepas() -> tuple:
         _noo_lock_worksheet.clear()
         return False, f"{type(e).__name__}: {e}"
 
-# ─────────────────────────────── COUNTER PUSAT STORE ID (Supabase RPC) ────────
+# COUNTER PUSAT STORE ID (Supabase RPC)
 # Streamlit dan Apps Script sama-sama mengambil nomor lewat fungsi ambil_nomor di Supabase (atomik), jadi tidak bisa kembar.
 # Kalau fungsinya belum dibuat / gagal dipanggil, generate_store_ids otomatis kembali ke hitungan lokal (max+1).
 PAKAI_COUNTER_PUSAT = True
@@ -1740,9 +1745,7 @@ def judul_opsi(nomor: int, judul: str, sub: str = "") -> str:
     return (f'<div class="judul-opsi"><span class="nomor-opsi">{nomor}</span>'
             f'<span class="teks-opsi">{judul}</span>{sub_html}</div>')
 
-# ═════════════════════════════════════════════════════════════════════════════
 # PIVOT FAILURE LIST (shared by both apps, mostly used in submission)
-# ═════════════════════════════════════════════════════════════════════════════
 
 def cari_kolom_keterangan_failure(df_mentah: pd.DataFrame) -> str:
     for nama in KEMUNGKINAN_KOLOM_KETERANGAN_FAILURE:
@@ -1780,6 +1783,7 @@ def ambil_baris_unik(df: pd.DataFrame, kolom_kunci: str, kolom_brand: str = None
 
 def pivot_sku_mapping(df_mentah: pd.DataFrame) -> pd.DataFrame:
     keterangan = ambil_keterangan_failure(df_mentah)
+    # [EDIT 21 Des 2026] KATA_KUNCI_SKU sekarang list -> digabung jadi regex "a|b" (tiap frasa di-escape)
     pola_sku = "|".join(re.escape(k) for k in KATA_KUNCI_SKU)
     baris_sku = df_mentah[keterangan.str.contains(pola_sku, case=False, na=False, regex=True)]
     baris_sku  = ambil_baris_unik(baris_sku, KOLOM_KUNCI_UNIK_SKU)
@@ -1789,6 +1793,11 @@ def pivot_sku_mapping(df_mentah: pd.DataFrame) -> pd.DataFrame:
     return hasil[KOLOM_SKU_OUTPUT]
 
 def pivot_noo(df_mentah: pd.DataFrame) -> pd.DataFrame:
+    # [EDIT 21 Des 2026] File khusus SKU (mis. "Distributor Stock_S3 ... Export Result") tidak punya kolom
+    # "Customer Store ID" -> bukan data NOO, kembalikan tabel kosong (sebelumnya error KeyError 'Customer Store ID').
+    # Kalau NOO tiba-tiba kosong padahal file NOO, cek apakah nama kolom KOLOM_KUNCI_UNIK_NOO berubah.
+    if KOLOM_KUNCI_UNIK_NOO not in df_mentah.columns:
+        return pd.DataFrame(columns=KOLOM_NOO_OUTPUT)
     keterangan = ambil_keterangan_failure(df_mentah)
     baris_noo = df_mentah[keterangan.str.contains(KATA_KUNCI_NOO, case=False, na=False)]
     baris_noo  = ambil_baris_unik(baris_noo, KOLOM_KUNCI_UNIK_NOO, "Customer Code")
@@ -1807,9 +1816,7 @@ def pivot_noo(df_mentah: pd.DataFrame) -> pd.DataFrame:
             hasil[kolom_output] = baris_noo[kolom_sumber]
     return hasil[KOLOM_NOO_OUTPUT]
 
-# ═════════════════════════════════════════════════════════════════════════════
 # SKU HELPER FUNCTIONS
-# ═════════════════════════════════════════════════════════════════════════════
 
 def _sku_str(v) -> str:
     return "" if v is None or (not isinstance(v, str) and pd.isna(v)) else str(v).strip()
