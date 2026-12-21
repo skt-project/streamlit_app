@@ -2412,6 +2412,8 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
         st.error("❌ Library matplotlib tidak tersedia."); st.stop()
 
     img_df = final_disp[PO_COLS_copy].copy()
+    # Kategori & gambar hanya untuk SKU dari file PO: baris Remark "Additional Suggestion" tidak ikut (index asli dipertahankan)
+    img_df = img_df[~img_df["Remark"].astype(str).str.strip().str.lower().eq("additional suggestion")]
     num_cols_img = img_df.select_dtypes(include=['number']).columns
     for nc in num_cols_img:
         img_df[nc] = img_df[nc].apply(lambda v: f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if pd.notna(v) else "")
@@ -2546,7 +2548,8 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
         stop_grp = grp_po[stop_mask_s]
         _neg_s = (grp_po["Remark"].str.lower().str.contains("reject (negative allocation)", na=False, regex=False)
                   & (grp_po["National Alloc Status"].fillna("").astype(str).str.strip() == "> 75% National Alloc"))
-        steve_mask_s = (grp_po["Remark"].str.lower().str.contains("reject (stop by steve", na=False, regex=False) | _neg_s)
+        steve_mask_s = ((grp_po["Remark"].str.lower().str.contains("reject (stop by steve", na=False, regex=False) | _neg_s)
+                        & ~stop_mask_s)   # SKU stop/OOS sudah dihitung di baris stop, jangan dobel (sama dengan pivot)
         steve_grp = grp_po[steve_mask_s]
         sul1_mask_s = (grp_po["Remark"].str.strip().str.lower().str.contains("sulawesi only", na=False) & ~stop_mask_s)
         sul1_grp = grp_po[sul1_mask_s]
@@ -2562,7 +2565,7 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
         if len(steve_grp):
             if grp_po["Remark"].str.lower().str.contains("reject (stop by steve", na=False, regex=False).any():
                 steve_cats.append("Stop by Steve")
-            if _neg_s.any():
+            if (_neg_s & steve_mask_s).any():
                 steve_cats.append("Negative Allocation")
         steve_label = ", ".join(steve_cats) if steve_cats else "Reject by Steve"
 
