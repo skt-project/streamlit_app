@@ -2847,7 +2847,7 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
         # SKU yang dipilih di Pivot Helper -> qty pilihan (0 = dihapus); selain itu -> PO Qty asli.
         _all_map, _chg_map, _del_map = {}, {}, {}
         _moq_fix_n = 0
-        _moq_rows = []
+        _moq_map_out = {}
         _moq_pm = {}
         try:
             _moq_pdf = check_moq()
@@ -2871,9 +2871,11 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
             # Under MOQ (aturan sama dengan Check Minimum MOQ): qty < 50, < MOQ, bukan kelipatan -> naikkan ke MOQ
             _mq = pd.to_numeric(_moq_pm.get(_sku.strip().upper()), errors="coerce")
             if pd.notna(_mq) and _mq > 0 and _fq_i < 50 and _fq_i < _mq and _fq_i % _mq != 0:
-                _moq_rows.append({"Distributor": _d, "SKU": _sku, "Qty Awal": _fq_i, "MOQ → Qty Baru": int(_mq)})
                 _fq_i = int(_mq)
                 _moq_fix_n += 1
+                _all_map.setdefault(_d, {})[_sku] = _fq_i
+                _moq_map_out.setdefault(_d, {})[_sku] = _fq_i   # kotak terpisah khusus kasus MOQ
+                continue
             _all_map.setdefault(_d, {})[_sku] = _fq_i
             if _fq_i != _po_i:
                 _chg_map.setdefault(_d, {})[_sku] = _fq_i
@@ -2891,7 +2893,7 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
 
         st.markdown("""<div style="font-size:.95rem;font-weight:700;color:#FFFFFF;margin:1.4rem 0 .4rem;">Prepare MODIFY PO — hasil final per distributor</div>""", unsafe_allow_html=True)
         _mod_map = _chg_map   # hanya SKU yang qty-nya berubah (SKU yang dihapus ada di kotak Hapus)
-        if not _mod_map and not _del_map:
+        if not _mod_map and not _del_map and not _moq_map_out:
             st.info("Belum ada SKU yang perlu dimodify / dihapus.")
         else:
             _pm1, _pm2 = st.columns(2)
@@ -2901,9 +2903,11 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
             with _pm2:
                 st.caption(f"🗑️ Hapus SKU — {sum(len(v) for v in _del_map.values())} SKU")
                 st.code(_fmt_blocks(_del_map, False) or "-", language=None)
-            if _moq_fix_n:
-                st.caption(f"📦 {_moq_fix_n} SKU di kotak Modify QTY berasal dari kasus Under MOQ (qty dinaikkan ke MOQ):")
-                st.dataframe(pd.DataFrame(_moq_rows), use_container_width=True, hide_index=True)
+            if _moq_map_out:
+                _pm3, _ = st.columns(2)
+                with _pm3:
+                    st.caption(f"📦 Modify QTY — Under MOQ (format: SKU, QTY) — {_moq_fix_n} SKU (qty dinaikkan ke MOQ)")
+                    st.code(_fmt_blocks(_moq_map_out, True), language=None)
             st.caption("Copy masing-masing kotak lalu paste ke Modify File (kolom Modify QTY / Hapus QTY per distributor).")
 
     # ============ 8. Save Supply Control ============
