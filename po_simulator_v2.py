@@ -2848,6 +2848,7 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
         _all_map, _chg_map, _del_map = {}, {}, {}
         _moq_fix_n = 0
         _moq_map_out = {}
+        _moq_rows = []
         _moq_pm = {}
         try:
             _moq_pdf = check_moq()
@@ -2871,6 +2872,7 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
             # Under MOQ (aturan sama dengan Check Minimum MOQ): qty < 50, < MOQ, bukan kelipatan -> naikkan ke MOQ
             _mq = pd.to_numeric(_moq_pm.get(_sku.strip().upper()), errors="coerce")
             if pd.notna(_mq) and _mq > 0 and _fq_i < 50 and _fq_i < _mq and _fq_i % _mq != 0:
+                _moq_rows.append({"Distributor": _d, "SKU": _sku, "Before": _fq_i, "After": int(_mq), "MOQ": int(_mq)})
                 _fq_i = int(_mq)
                 _moq_fix_n += 1
                 _all_map.setdefault(_d, {})[_sku] = _fq_i
@@ -2904,10 +2906,14 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
                 st.caption(f"🗑️ Hapus SKU — {sum(len(v) for v in _del_map.values())} SKU")
                 st.code(_fmt_blocks(_del_map, False) or "-", language=None)
             if _moq_map_out:
-                _pm3, _ = st.columns(2)
+                _pm3, _pm4 = st.columns(2)
                 with _pm3:
                     st.caption(f"📦 Modify QTY — Under MOQ (format: SKU, QTY) — {_moq_fix_n} SKU (qty dinaikkan ke MOQ)")
                     st.code(_fmt_blocks(_moq_map_out, True), language=None)
+                with _pm4:
+                    st.caption("Before / After / MOQ")
+                    st.dataframe(pd.DataFrame(_moq_rows).sort_values(["Distributor", "SKU"]),
+                                 use_container_width=True, hide_index=True)
             st.caption("Copy masing-masing kotak lalu paste ke Modify File (kolom Modify QTY / Hapus QTY per distributor).")
 
     # ============ 8. Save Supply Control ============
@@ -4047,7 +4053,7 @@ _SNAP_PREFIXES = ("region_mode_radio_", "kalbar_submode_", "sheetpick_", "fs_", 
                   "pi_sel_", "pi_ck_", "pi_refs_", "pi_primary_", "pi_choice_", "pi_manual_",
                   "hw_",                                   # Pivot Helper: batas WOI, remark, pilihan SKU, qty
                   "hist_period", "hist_range", "hist_search")  # filter tab History
-_MOD_PREFIXES = ("check_sheet_", "check_hrow_", "del_", "edit_", "mass_del", "mass_edit", "mass_dist_",
+_MOD_PREFIXES = ("check_sheet_", "check_hrow_", "check_skupick_", "check_qtypick_", "del_", "edit_", "mass_del", "mass_edit", "mass_dist_",
                  "tab3_enable_", "tab3_file_select", "tab3_del_input", "tab3_edit_input", "tab3_map_")
 _ALL_SNAP = _SNAP_PREFIXES + _MOD_PREFIXES
 _snap = st.session_state.setdefault('_widget_snap', {})
