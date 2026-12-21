@@ -375,7 +375,10 @@ KEMUNGKINAN_KOLOM_KETERANGAN_FAILURE = [
     "Failure Reasons",
 ]
 KATA_KUNCI_NOO = "Store not exist, Please config Store mapping"
-KATA_KUNCI_SKU = "SKU not exist, Please config SKU mapping"
+KATA_KUNCI_SKU = [
+    "SKU not exist, Please config SKU mapping",
+    "Please input the correct customer sku code",
+]
 
 # ─────────────────────────────── KOLOM TAMPIL (untuk app_main) ────────────────
 KOLOM_DISTRI = [
@@ -1777,7 +1780,8 @@ def ambil_baris_unik(df: pd.DataFrame, kolom_kunci: str, kolom_brand: str = None
 
 def pivot_sku_mapping(df_mentah: pd.DataFrame) -> pd.DataFrame:
     keterangan = ambil_keterangan_failure(df_mentah)
-    baris_sku = df_mentah[keterangan.str.contains(KATA_KUNCI_SKU, case=False, na=False)]
+    pola_sku = "|".join(re.escape(k) for k in KATA_KUNCI_SKU)
+    baris_sku = df_mentah[keterangan.str.contains(pola_sku, case=False, na=False, regex=True)]
     baris_sku  = ambil_baris_unik(baris_sku, KOLOM_KUNCI_UNIK_SKU)
     hasil = pd.DataFrame()
     for kolom_output, kolom_sumber in MAPPING_KOLOM_SKU.items():
