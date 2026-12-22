@@ -35,7 +35,8 @@ distributor, and rolls back otherwise. A double submit is refused by the same gu
 ## PJP
 
 PJP rows are never changed. After **Ganti**, this month's rows of the ID stay under the old name; to
-give them to the new person upload a new PJP with *Update PJP → Distributor* scope. After any of the
+give them to the new person upload a new PJP with *Update PJP → Berubah* (the file holds every
+salesman of the distributor), see [pjp-update-flow.md](pjp-update-flow.md). After any of the
 actions the caches are cleared (`_invalidate_salesman_caches`), so the ID is in the Salesman ID
 dropdown of the next template and passes the upload ownership check straight away; the upload also
 re-reads ownership before it deletes anything. Other open browser sessions keep their login-time

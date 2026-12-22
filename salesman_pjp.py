@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sys
+import time
 import unicodedata
 from google.oauth2 import service_account
 from google.cloud import bigquery
@@ -33,6 +34,7 @@ st.set_page_config(page_title="Salesman & PJP Template", page_icon="📋", layou
 
 import pjp_accounts  # noqa: E402
 import pjp_auth  # noqa: E402
+import pjp_period  # noqa: E402
 import salesman_lifecycle  # noqa: E402
 import sandbox_distributors  # noqa: E402
 import salesman_transfer  # noqa: E402
@@ -548,43 +550,6 @@ def get_salesman_list(distributor_code: str) -> pd.DataFrame:
         return df
     except Exception as e:
         st.error(f"Gagal memuat daftar salesman: {e}")
-        return pd.DataFrame()
-
-
-def get_pjp_list(
-    distributor_code: str = None, salesman_name: str = None
-) -> pd.DataFrame:
-    try:
-        credentials, project_id = get_credentials()
-        client = bigquery.Client(credentials=credentials, project=project_id)
-
-        conditions = []
-        params = []
-
-        if distributor_code:
-            conditions.append("UPPER(kode_distributor) = UPPER(@kode)")
-            params.append(
-                bigquery.ScalarQueryParameter("kode", "STRING", distributor_code)
-            )
-        if salesman_name:
-            conditions.append("UPPER(TRIM(nama_salesman)) = UPPER(TRIM(@salesman))")
-            params.append(
-                bigquery.ScalarQueryParameter("salesman", "STRING", salesman_name)
-            )
-
-        where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-
-        query = f"""
-            SELECT *
-            FROM `{PJP_TABLE}`
-            {where_clause}
-            ORDER BY nama_salesman, hari
-        """
-        job_config = bigquery.QueryJobConfig(query_parameters=params)
-        df = client.query(query, job_config=job_config).to_dataframe()
-        return df
-    except Exception as e:
-        st.error(f"Gagal memuat data PJP: {e}")
         return pd.DataFrame()
 
 
@@ -1248,9 +1213,15 @@ def create_pjp_excel(
     selected_dist_name,
     selected_dist_asm,
     selected_dist_region,
+    highlight_store_codes=(),
+    spare_rows: int = None,
 ) -> BytesIO:
     """
     Builds the PJP Template workbook.
+
+    `highlight_store_codes` paints the pre-filled rows of those stores yellow (new "NOO"
+    stores that still need a salesman). `spare_rows` shortens the sheet to the data plus that
+    many empty rows instead of 30,000, for the small NOO-only template.
 
     Column order:
     ASM
@@ -1301,6 +1272,8 @@ def create_pjp_excel(
 
     FIRST_DATA = 4
     LAST_DATA = 30003
+    if spare_rows is not None:
+        LAST_DATA = FIRST_DATA + len(df) + spare_rows - 1
 
     AUTO_COLS = set(_AUTO_FROM_SALESMAN) | set(_AUTO_FROM_STORE) | set(_DIST_CONST_COLS)
     DROPDOWN_COLS = {"Salesman ID", "Kode Toko", "Frekuensi", "Hari", MINGGU_COL, KET_MINGGU_COL}
@@ -1397,12 +1370,12 @@ def create_pjp_excel(
         showInputMessage=True,
         promptTitle="Langkah 3 - Frekuensi",
         prompt=(
-            "Pilih Frekuensi terlebih dahulu — menentukan pilihan Hari dan "
-            "Nomor Minggu di kolom berikutnya.\n"
+            # Excel refuses to open the whole file when an input message passes 255 characters.
+            "Pilih Frekuensi dulu — menentukan pilihan Hari dan Minggu.\n"
             "  F1  = 1x per bulan\n"
             "  F2  = 2x per bulan\n"
             "  F4  = setiap minggu (minggu 1-4, tanpa minggu ke-5)\n"
-            "  F4+ = setiap minggu (+ minggu ke-5 bila bulan tsb memilikinya)"
+            "  F4+ = setiap minggu (+ minggu ke-5 bila ada)"
         ),
         showErrorMessage=True,
         errorTitle="Input Tidak Valid",
@@ -1459,12 +1432,11 @@ def create_pjp_excel(
         showInputMessage=True,
         promptTitle="Langkah 5 - Minggu (tergantung Frekuensi)",
         prompt=(
-            "Pilih Frekuensi (kolom I) terlebih dahulu. Kolom ini menentukan "
-            "kelompok minggu yang bisa dipilih di kolom L (Ket. Minggu).\n"
-            "  F1       -> Minggu Ganjil atau Minggu Genap\n"
-            "  F2       -> Minggu Ganjil (1,3), Minggu Genap (2,4), atau\n"
-            "              Minggu Ganjil + Genap (1,2 / 1,4 / 2,3 / 3,4)\n"
-            "  F4 / F4+ -> hanya Minggu Ganjil + Genap (otomatis)"
+            "Pilih Frekuensi (kolom I) dahulu. Menentukan pilihan di kolom L.\n"
+            "  F1: Ganjil atau Genap\n"
+            "  F2: Ganjil (1,3), Genap (2,4), atau\n"
+            "      Ganjil + Genap (1,2 / 1,4 / 2,3 / 3,4)\n"
+            "  F4 / F4+: hanya Ganjil + Genap (otomatis)"
         ),
         showErrorMessage=True,
         errorStyle="stop",
@@ -1497,15 +1469,14 @@ def create_pjp_excel(
         showInputMessage=True,
         promptTitle="Langkah 6 - Ket. Minggu (tergantung Frekuensi + Minggu)",
         prompt=(
-            "Minggu ke berapa dalam bulan PJP ini dijalankan.\n"
-            "Isi Frekuensi (kolom I) dan Minggu (kolom K) terlebih dahulu.\n"
-            "  F1 + Minggu Ganjil        -> pilih 1 atau 3\n"
-            "  F1 + Minggu Genap         -> pilih 2 atau 4\n"
-            "  F2 + Minggu Ganjil        -> 1,3 (otomatis)\n"
-            "  F2 + Minggu Genap         -> 2,4 (otomatis)\n"
-            "  F2 + Minggu Ganjil+Genap  -> pilih 1,2 / 1,4 / 2,3 / 3,4\n"
-            "  F4  -> otomatis 1,2,3,4\n"
-            "  F4+ -> otomatis 1,2,3,4,5"
+            "Minggu ke berapa PJP dijalankan (isi kolom I dan K dulu).\n"
+            "F1 Ganjil: 1 atau 3\n"
+            "F1 Genap: 2 atau 4\n"
+            "F2 Ganjil: 1,3 (otomatis)\n"
+            "F2 Genap: 2,4 (otomatis)\n"
+            "F2 Ganjil+Genap: 1,2 / 1,4 / 2,3 / 3,4\n"
+            "F4: 1,2,3,4 (otomatis)\n"
+            "F4+: 1,2,3,4,5 (otomatis)"
         ),
         showErrorMessage=True,
         errorStyle="stop",
@@ -1608,6 +1579,7 @@ def create_pjp_excel(
     sal_id_cl = col_letter("Salesman ID")
     kode_toko_cl = col_letter("Kode Toko")
     df_reindexed = df.reindex(columns=col_names)
+    highlighted = {str(c).strip().upper() for c in highlight_store_codes or ()}
 
     for excel_row in range(FIRST_DATA, LAST_DATA + 1):
         dfi = excel_row - FIRST_DATA
@@ -1625,7 +1597,7 @@ def create_pjp_excel(
                 cell.alignment = _vcenter()
                 cell.border = _thin_border()
                 cell.number_format = "@"
-                cell.protection = Protection(locked=True)
+                cell.protection = Protection(locked=not has_data)
                 continue
 
             if cn in _AUTO_FROM_STORE:
@@ -1637,7 +1609,7 @@ def create_pjp_excel(
                 cell.alignment = _vcenter()
                 cell.border = _thin_border()
                 cell.number_format = "@"
-                cell.protection = Protection(locked=True)
+                cell.protection = Protection(locked=not has_data)
                 continue
 
             cell.number_format = "@"
@@ -1649,10 +1621,22 @@ def create_pjp_excel(
             cell.border = _thin_border()
             cell.protection = Protection(locked=False)
 
+        if has_data and highlighted and str(df_reindexed.iloc[dfi]["Kode Toko"]).strip().upper() in highlighted:
+            for ci in range(1, len(col_names) + 1):
+                ws.cell(row=excel_row, column=ci).fill = _fill("FFE699")
+
+        if has_data:
+            # A pre-filled row must be deletable ("store not visited"). Excel only deletes a row
+            # of a protected sheet when EVERY cell in it is unlocked: the formula columns above
+            # and, through the row style, the cells beyond the table. Nothing is lost by that,
+            # the upload re-derives the formula columns from the masters.
+            ws.row_dimensions[excel_row].protection = Protection(locked=False)
+
     ws.protection.sheet = True
     ws.protection.password = "skintific"
     ws.protection.selectLockedCells = False
     ws.protection.selectUnlockedCells = False
+    ws.protection.deleteRows = False          # False = deleting rows is allowed
 
     output = BytesIO()
     wb.save(output)
@@ -1827,8 +1811,8 @@ def validate_pjp_df(df, distributor_map, store_df=None, salesman_df=None, select
                 "Template lama terdeteksi — kolom 'Ket. Minggu' masih berisi nilai "
                 "format lama (mis. 'Minggu Ganjil'). Struktur template sudah berubah: "
                 "sekarang ada kolom I Frekuensi, J Hari, K Minggu, dan L Ket. Minggu. "
-                "Silakan download ulang PJP Template terbaru pada tab "
-                "'Download Template', isi ulang, lalu upload kembali."
+                "Silakan download ulang template terbaru dari menu 'Update PJP' "
+                "(langkah Download Template), isi ulang, lalu upload kembali."
             )
             return errors, warnings
 
@@ -1984,7 +1968,7 @@ def read_template_sheet(
     auto-fill and downstream validation will be silently wrong/broken.
 
     Adds extra lowercase helper columns used by validate_pjp_df /
-    push_to_bigquery:
+    replace_snapshot (pjp_period):
       - salesman_id      : extracted from the "Salesman ID" combo column
       - kode_toko         : extracted from the "Kode Toko" combo column
       - kode_distributor  : mirror of "Kode Distributor" for convenience
@@ -2012,6 +1996,21 @@ def read_template_sheet(
     back-derived from it so legacy/partial workbooks still validate.
     """
     df = pd.read_excel(uploaded_file, sheet_name=sheet_name, header=header_row)
+    return parse_template_frame(df, salesman_df, store_df, header_row)
+
+
+def parse_template_frame(df, salesman_df=None, store_df=None, header_row=2):
+    """Everything read_template_sheet() does AFTER pd.read_excel(), on a frame the
+    caller already holds.
+
+    Split out so the copy of last month ("Tidak berubah") can push the previous
+    month's stored rows through EXACTLY the same normalisation and auto-fill as an
+    uploaded workbook (one code path, so the two flows cannot disagree about what a
+    valid row is). `header_row` only sets the row numbers stamped in __excel_row__:
+    pass 2 for a sheet whose header is on Excel row 3, or -1 for a frame whose first
+    row is simply "row 1" (index 0 -> row header_row + 2).
+    """
+    df = df.copy()  # never mutate the caller's frame
 
     # Record the TRUE Excel row number before any row is dropped. Callers
     # filter blank rows and then reset_index(), so a positional index can
@@ -2162,6 +2161,8 @@ _SAL_COL_MAP = {
 # NOTE: "salesman_id" and "snapshot_month" are derived lowercase helper
 # columns added by read_template_sheet() / the upload flow (not literal
 # Excel headers), included here so they get persisted going forward.
+# The map is applied by pjp_period.replace_snapshot(), which writes the
+# rows in the same transaction that deletes the month being replaced.
 # Requires the BigQuery migrations:
 #   ALTER TABLE gt_master_salesman_pjp ADD COLUMN salesman_id STRING;
 #   ALTER TABLE gt_master_salesman_pjp ADD COLUMN snapshot_month STRING;
@@ -2185,76 +2186,6 @@ _PJP_COL_MAP = {
     KET_MINGGU_COL: "callcycle",
     "snapshot_month": "snapshot_month",
 }
-
-
-def push_to_bigquery(df, col_map, table_id) -> tuple[bool, str]:
-    try:
-        credentials, project_id = get_credentials()
-        client = bigquery.Client(credentials=credentials, project=project_id)
-        existing_cols = {c: col_map[c] for c in col_map if c in df.columns}
-        bq_df = df[list(existing_cols.keys())].rename(columns=existing_cols).copy()
-        bq_df["uploaded_at"] = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-        job_config = bigquery.LoadJobConfig(
-            write_disposition="WRITE_APPEND",
-            autodetect=True,
-            # `callcycle` may not exist yet on the destination table (see
-            # the ALTER TABLE note above) — without this, BQ load jobs
-            # reject any DataFrame column absent from the existing schema
-            # instead of adding it.
-            schema_update_options=[bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION],
-        )
-        job = client.load_table_from_dataframe(bq_df, table_id, job_config=job_config)
-        job.result()
-        return True, f"Berhasil menyimpan {len(bq_df)} baris ke Database."
-    except Exception as e:
-        return False, f"Gagal menyimpan ke Database: {e}"
-
-
-def delete_pjp_records(
-    distributor_code: str = None, salesman_name: str = None
-) -> tuple[bool, str]:
-    """
-    Deletes PJP records for the given scope (distributor and/or salesman),
-    but ONLY within the CURRENT snapshot_month (based on system date at
-    call time). Historical months (previous snapshot_month values) are
-    never touched here — this is what lets an upload replace this month's
-    data while automatically preserving prior months, with no manual
-    month/year selection required from the user.
-    """
-    try:
-        credentials, project_id = get_credentials()
-        client = bigquery.Client(credentials=credentials, project=project_id)
-
-        current_snapshot_month = datetime.now().strftime("%Y-%m")
-
-        conditions = ["snapshot_month = @snapshot_month"]
-        params = [
-            bigquery.ScalarQueryParameter(
-                "snapshot_month", "STRING", current_snapshot_month
-            )
-        ]
-
-        if distributor_code:
-            conditions.append("UPPER(kode_distributor) = UPPER(@kode)")
-            params.append(
-                bigquery.ScalarQueryParameter("kode", "STRING", distributor_code)
-            )
-        if salesman_name:
-            conditions.append("UPPER(TRIM(nama_salesman)) = UPPER(TRIM(@salesman))")
-            params.append(
-                bigquery.ScalarQueryParameter("salesman", "STRING", salesman_name)
-            )
-
-        if not distributor_code and not salesman_name:
-            return False, "Tidak ada filter yang ditetapkan — operasi dibatalkan untuk keamanan."
-
-        where_clause = "WHERE " + " AND ".join(conditions)
-        query = f"DELETE FROM `{PJP_TABLE}` {where_clause}"
-        job_config = bigquery.QueryJobConfig(query_parameters=params)
-        client.query(query, job_config=job_config).result()
-        return True, ""
-    except Exception as e:
-        return False, str(e)
 
 
 # ─── Shared salesman form fields ──────────────────────────────────────────────
@@ -3538,7 +3469,8 @@ with st.sidebar:
     if st.button("🚪 Logout", use_container_width=True, key="dist_logout"):
         pjp_auth.clear_session(st.session_state)
         for _key in ("salesman_df", "_cached_dist", "pjp_salesman_df",
-                     "_pjp_cached_dist"):
+                     "_pjp_cached_dist",
+                     "_pjp_path", "_pjp_pending_plan"):   # a logout ends the PJP path
             st.session_state.pop(_key, None)
         st.rerun()
     st.markdown("---")
@@ -3588,7 +3520,7 @@ with st.sidebar:
 
 PAGES = {
     "👥 Kelola Salesman": "salesman",
-    "🗓️ PJP Template": "pjp_template",
+    "🗓️ Update PJP": "pjp_template",
 }
 
 with st.sidebar:
@@ -3647,6 +3579,1036 @@ if (
 if "pjp_salesman_all_df" not in st.session_state:
     with st.spinner("Memuat seluruh Salesman ID aktif..."):
         st.session_state.pjp_salesman_all_df = load_all_salesman_mapping()
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# UPDATE PJP — the Streamlit side of pjp_period.py
+# ══════════════════════════════════════════════════════════════════════════════
+# Everything that can be decided without a screen (periods, baseline rows, scope rules,
+# change counts, the atomic replace) lives in pjp_period.py and is unit-tested there.
+# What follows is the glue: cached reads, the template download, the preview, the
+# confirmation dialog and the guarded write.
+
+_PJP_DONE_WINDOW_SECONDS = 120   # an identical update that was just saved is refused for this long
+_PJP_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _pjp_bq_client():
+    credentials, project_id = get_credentials()
+    return bigquery.Client(credentials=credentials, project=project_id)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_pjp_snapshot(distributor_code: str, snapshot_month: str, salesman_name: str = None):
+    """One month of one scope from the PJP table (the source of the baseline / of the copy).
+
+    Raises when BigQuery cannot be read. st.cache_data never stores an exception, so a failed
+    read is retried on the next run and is never mistaken for "no data for that month".
+    """
+    return pjp_period.fetch_snapshot(
+        _pjp_bq_client(), PJP_TABLE, snapshot_month, distributor_code, salesman_name
+    )
+
+
+@st.cache_data(show_spinner="Menyiapkan template Excel...", max_entries=40)
+def _cached_baseline_excel(
+    _salesman_df, _store_df, _baseline_df, cache_key,
+    dist_code, dist_name, dist_asm, dist_region,
+    highlight_store_codes=(), spare_rows=None,
+):
+    """Template bytes. `cache_key` stands in for the underscore-prefixed frames (Streamlit does
+    not hash those): it must change whenever the baseline rows or the dropdown sources do."""
+    return create_pjp_excel(
+        _baseline_df, _salesman_df, _store_df, dist_code, dist_name, dist_asm, dist_region,
+        highlight_store_codes, spare_rows,
+    ).getvalue()
+
+
+_PJP_STORE_TABLE = "skintific-data-warehouse.gt_schema.master_store_database_basis"
+#: empty rows offered under the stores in the NOO-only template (the sheet is protected, so
+#: rows cannot be inserted; one store may need a row for more than one salesman)
+_PJP_NOO_SPARE_ROWS = 200
+
+
+@st.cache_data(ttl=300, show_spinner="Memeriksa toko NOO...")
+def load_pjp_noo_stores(distributor_code: str, target_month: str):
+    """New Active stores of the distributor that no month before `target_month` visits.
+
+    Raises when BigQuery cannot be read: "could not check" must never look like "none".
+    """
+    return pjp_period.fetch_noo_stores(
+        _pjp_bq_client(), PJP_TABLE, _PJP_STORE_TABLE, distributor_code, target_month
+    )
+
+
+def _pjp_noo_candidates(dist_code, target_month):
+    """(NOO stores this app can map, how many it cannot). Raises when they cannot be read."""
+    global store_df
+    found = load_pjp_noo_stores(dist_code, target_month)
+    usable, unusable = pjp_period.split_usable(found, store_df, dist_code)
+    if len(unusable):
+        # Most likely added to the master after this process cached it: without a reload an
+        # upload would answer "tidak ditemukan di master store". Reload once per set of codes.
+        stamp = pjp_period.signature_of(*unusable["store_code"])
+        if st.session_state.get("_pjp_store_reloaded_for") != stamp:
+            st.session_state["_pjp_store_reloaded_for"] = stamp
+            load_store_master.clear()
+            store_df = load_store_master()
+            usable, unusable = pjp_period.split_usable(found, store_df, dist_code)
+    return usable, len(unusable)
+
+
+def _pjp_noo_state(target_month):
+    """(pjp_period.NooState, None) or (None, user-facing reason)."""
+    try:
+        stores, unmappable = _pjp_noo_candidates(selected_dist_code, target_month)
+        # what the current month already holds: those mappings must be carried, not lost
+        target_rows = load_pjp_snapshot(selected_dist_code, target_month, None) if len(stores) else None
+    except Exception as exc:  # noqa: BLE001
+        print(f"[pjp] checking NOO stores failed: {exc}", file=sys.stderr)
+        return None, ("Gagal memeriksa toko NOO dari Database. "
+                      "Muat ulang halaman atau coba lagi sebentar lagi.")
+    return pjp_period.noo_state(stores, target_rows, unmappable), None
+
+
+def _pjp_noo_rule(target_month) -> str:
+    return (f"toko Active distributor ini yang masuk master sejak "
+            f"**{pjp_period.noo_since(target_month):%d-%m-%Y}** dan belum pernah ada di PJP bulan mana pun "
+            f"sebelum {pjp_period.month_label(target_month)}")
+
+
+def _pjp_render_noo_list(stores):
+    with st.expander(f"📋 Daftar toko NOO ({len(stores):,})", expanded=len(stores) <= 15):
+        st.dataframe(pjp_period.noo_table(stores), use_container_width=True, hide_index=True)
+
+
+def _pjp_noo_unmappable_note(noo):
+    if noo.unmappable:
+        st.caption(f"{noo.unmappable:,} toko baru tidak diikutkan karena data master tokonya belum lengkap "
+                   "(misalnya nama toko kosong). Hubungi tim data.")
+
+
+def _pjp_roster_stamp(roster) -> str:
+    if roster is None or roster.empty:
+        return "empty"
+    return pjp_period.signature_of(
+        len(roster), pjp_period.df_digest(roster, ["salesman_id", "distributor_code"])
+    )
+
+
+def _pjp_store_stamp(stores) -> str:
+    # The store master is large; its size and first/last code are enough to notice a reload.
+    if stores is None or stores.empty:
+        return "empty"
+    codes = stores["store_code"]
+    return pjp_period.signature_of(len(stores), codes.iloc[0], codes.iloc[-1])
+
+
+def _pjp_cached(slot, signature, build):
+    """Compute once per `signature` and keep it in the session. Streamlit re-runs the whole page
+    on every filter click, and parsing + validating a file is the slow part."""
+    held = st.session_state.get(slot)
+    if held is not None and held[0] == signature:
+        return held[1]
+    value = build()
+    st.session_state[slot] = (signature, value)
+    return value
+
+
+def _pjp_clean_rows(df):
+    """Drop template rows with no Kode Toko (the 30,000 pre-formatted blank lines)."""
+    key = "kode_toko" if "kode_toko" in df.columns else "Kode Toko"
+    keep = df[key].notna() & (df[key].astype(str).str.strip() != "")
+    return df[keep].reset_index(drop=True)
+
+
+def _pjp_parse_upload(data, roster, target_month):
+    """Uploaded workbook -> (parsed frame, None) or (None, reason)."""
+    try:
+        workbook = pd.ExcelFile(BytesIO(data))
+    except Exception as exc:  # noqa: BLE001
+        return None, f"Gagal membaca file: {exc}"
+    if "PJP Template" not in workbook.sheet_names:
+        return None, "Sheet 'PJP Template' tidak ditemukan. Gunakan template resmi."
+    try:
+        # The FULL (all-distributor) roster and store master are used for the lookups, and the
+        # ownership check happens afterwards in validate_pjp_df — see the note on that function.
+        parsed = _pjp_clean_rows(read_template_sheet(workbook, "PJP Template", 2, roster, store_df))
+    except Exception as exc:  # noqa: BLE001
+        return None, f"Gagal membaca sheet: {exc}"
+    parsed["snapshot_month"] = target_month
+    return parsed, None
+
+
+def _pjp_validate_candidate(parsed, dist_code, roster):
+    """(errors, warnings) for a parsed frame that is about to replace `dist_code`'s month.
+
+    The existing validate_pjp_df rules, plus the scope rule and the duplicate note. Rows of another
+    distributor are named one by one and set aside BEFORE validate_pjp_df runs: for a mixed-
+    distributor sheet it answers with one summary error and stops, which would hide every other
+    row's problem.
+    """
+    scope_errors = pjp_period.scope_violations(parsed, dist_code)
+    checkable = pjp_period.drop_rows(parsed, pjp_period.rows_with_errors(scope_errors))
+    errors, warnings = validate_pjp_df(
+        checkable,
+        distributor_map,
+        store_df=store_df,
+        salesman_df=roster,
+        selected_dist_code=dist_code,
+    )
+    return scope_errors + list(errors), list(warnings) + pjp_period.duplicate_warnings(parsed)
+
+
+def _pjp_load_snapshot_safely(snapshot_month):
+    """(rows, None) or (None, user-facing reason). An unreadable month is never shown as empty."""
+    try:
+        return load_pjp_snapshot(selected_dist_code, snapshot_month, None), None
+    except Exception as exc:  # noqa: BLE001
+        print(f"[pjp] loading {snapshot_month} failed: {exc}", file=sys.stderr)
+        return None, ("Gagal memuat data PJP periode sebelumnya dari Database. "
+                      "Muat ulang halaman atau coba lagi sebentar lagi.")
+
+
+def _pjp_read_target_rows(target_month):
+    """The rows the replace is about to remove, read fresh (never from the cache); None if unreadable."""
+    try:
+        return pjp_period.fetch_snapshot(_pjp_bq_client(), PJP_TABLE, target_month, selected_dist_code)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[pjp] reading {target_month} before the replace failed: {exc}", file=sys.stderr)
+        return None
+
+
+def _pjp_success_text(plan, result) -> str:
+    text = (
+        f"✅ Update PJP berhasil: **{result.inserted:,} baris** disimpan ke periode "
+        f"**{pjp_period.month_label(plan.target_month)}** untuk distributor **{plan.dist_name}** "
+        f"(jalur: {plan.mode}). "
+        f"{result.deleted:,} baris lama pada periode itu diganti. Data periode lain tidak berubah."
+    )
+    return f"{text} {result.message}" if result.message else text
+
+
+def _pjp_execute_plan(plan):
+    """Run one confirmed plan. Returns a ReplaceResult; nothing is written unless every check passes.
+
+    Authorization is re-established HERE, not inherited from the login gate: the replace deletes
+    the distributor's target month, and the admin may have disabled the account or moved the
+    deadline while the user sat on the confirmation dialog. The salesman roster is re-read for
+    the same reason: an ID moved to another distributor (Pindah Salesman) or deactivated since the
+    file was validated must not be written under the wrong distributor. Both fail closed.
+    """
+    state = st.session_state
+    signature = plan.signature
+    if state.get("_pjp_inflight") == signature:
+        return pjp_period.ReplaceResult(False, "Proses yang sama masih berjalan. Tunggu sampai selesai.")
+    done = state.get("_pjp_done")
+    if done and done[0] == signature and time.monotonic() - done[1] < _PJP_DONE_WINDOW_SECONDS:
+        return pjp_period.ReplaceResult(
+            False, "Update yang sama baru saja berhasil disimpan, jadi tidak dijalankan ulang."
+        )
+
+    state["_pjp_inflight"] = signature
+    try:
+        if plan.target_month != pjp_period.current_snapshot_month():
+            return pjp_period.ReplaceResult(
+                False, "Bulan berganti saat dialog ini terbuka. Tidak ada data yang diubah — "
+                       "muat ulang halaman, lalu ulangi dari awal.")
+        if not assert_distributor_write_access(plan.dist_code):
+            return pjp_period.ReplaceResult(False, "Akses ditolak. Tidak ada data yang diubah.")
+
+        try:
+            load_all_salesman_mapping.clear()
+            fresh_roster = load_all_salesman_mapping()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[pjp] ownership re-check failed: {exc}", file=sys.stderr)
+            return pjp_period.ReplaceResult(
+                False, "Gagal memverifikasi kepemilikan Salesman ID. "
+                       "Tidak ada data yang diubah. Silakan coba lagi.")
+
+        errors, _ = _pjp_validate_candidate(plan.data, plan.dist_code, fresh_roster)
+        if errors:
+            state.pjp_salesman_all_df = fresh_roster
+            shown = "\n".join(f"- {e}" for e in errors[:10])
+            return pjp_period.ReplaceResult(
+                False, f"Data salesman berubah sejak validasi — {len(errors)} ERROR. "
+                       f"Tidak ada data yang diubah.\n\n{shown}")
+
+        # Looked up again: a store can have been added since the preview was built. Stores the
+        # user already saw and left out are their decision; new ones are not.
+        try:
+            load_pjp_noo_stores.clear()
+            noo_stores, _ = _pjp_noo_candidates(plan.dist_code, plan.target_month)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[pjp] NOO re-check failed: {exc}", file=sys.stderr)
+            return pjp_period.ReplaceResult(
+                False, "Gagal memeriksa toko NOO. Tidak ada data yang diubah. Silakan coba lagi.")
+        seen = set(plan.noo_seen)
+        unseen = [c for c in pjp_period.uncovered_stores(plan.data, noo_stores["store_code"]) if c not in seen]
+        if unseen:
+            return pjp_period.ReplaceResult(
+                False, f"{pjp_period.noo_unseen_message(unseen, noo_stores)} Tidak ada data yang diubah.")
+
+        with st.spinner(f"Menyimpan data PJP periode {plan.target_month}..."):
+            result = pjp_period.replace_snapshot(
+                _pjp_bq_client(), plan.data, PJP_TABLE, _PJP_COL_MAP, plan.target_month, plan.dist_code,
+            )
+        if result.ok:
+            state["_pjp_done"] = (signature, time.monotonic())
+        return result
+    finally:
+        state.pop("_pjp_inflight", None)
+
+
+def _pjp_clear_pending():
+    st.session_state.pop("_pjp_pending_plan", None)
+
+
+def _pjp_unlock():
+    """Back to the first question: after a save, or when the chosen path cannot be finished."""
+    for key in ("_pjp_path", "pjp_q_changed", "_pjp_upload_result", "_pjp_noo_result", "_pjp_noo_checked"):
+        st.session_state.pop(key, None)
+
+
+def _pjp_back_to_start(key):
+    """Only offered where the locked path can NOT be completed, so nobody is left stuck in it."""
+    if st.button("↩️ Kembali ke pertanyaan awal", key=key):
+        _pjp_unlock()
+        st.rerun()
+
+
+@st.dialog("Konfirmasi Update PJP", width="large", on_dismiss=_pjp_clear_pending)
+def _pjp_confirm_dialog(plan):
+    """Summary + Batal / Konfirmasi dan Submit. Nothing is written before the second button.
+
+    The plan being confirmed is held in session state (`_pjp_pending_plan`) and the dialog is drawn
+    from it at the end of every page run, until Batal, a successful save or the dialog's own close
+    button clears it. Opening it straight from the submit button would tie its life to that one
+    button press: any full re-run would silently drop the dialog, and a click inside it could not
+    be told apart from a stale press.
+    """
+    for label, value in pjp_period.plan_summary(plan):
+        st.markdown(f"**{label}:** {value}")
+    for notice in plan.notices:
+        st.error(notice)
+    st.warning(
+        f"Data PJP periode **{pjp_period.month_label(plan.target_month)}** untuk semua salesman distributor "
+        f"**{plan.dist_name}** akan **diganti** dengan data di atas. "
+        f"Data periode lain, termasuk riwayat {pjp_period.month_label(plan.source_month)}, "
+        "tetap tersimpan dan tidak diubah."
+    )
+    left, right = st.columns(2)
+    cancel = left.button("Batal", key="pjp_dlg_cancel", use_container_width=True)
+    confirm = right.button(
+        "Konfirmasi dan Submit", key="pjp_dlg_confirm", type="primary", use_container_width=True
+    )
+    if cancel:
+        _pjp_clear_pending()
+        st.rerun()
+    if not confirm:
+        return
+
+    result = _pjp_execute_plan(plan)
+    if not result.ok:
+        # Stay open: the preview underneath is untouched, so the user can retry or close.
+        st.error(result.message)
+        return
+
+    _pjp_clear_pending()
+    _flash("success", _pjp_success_text(plan, result))
+    st.session_state["_pjp_upload_nonce"] = st.session_state.get("_pjp_upload_nonce", 0) + 1
+    _pjp_unlock()                        # the path is finished: the next update starts at the questions
+    load_pjp_snapshot.clear()
+    load_pjp_noo_stores.clear()
+    st.rerun()
+
+
+def _pjp_render_guide():
+    with st.expander("📖 Panduan Pengisian", expanded=False):
+        st.markdown(f"""
+            ### ⚡ ATURAN DASAR:
+            - **1 file = 1 distributor** (tidak boleh campur)
+            - **Semua kolom "Wajib Diisi" harus terisi**
+            - **Jangan edit kolom hasil auto-fill** (Nama Salesman, Nama Toko, Region, ASM, Nama Distributor, Kode Distributor)
+            - **Template yang Anda download sudah berisi data PJP periode sebelumnya** sebagai baseline
+              yang bisa diedit — ubah, tambah, atau hapus baris sesuai kebutuhan. Jika belum ada data
+              periode sebelumnya, template kosong.
+
+            ### 🔄 URUTAN PENGISIAN (WAJIB!):
+            1. **Salesman ID** (pilih dari dropdown — daftar berisi seluruh salesman aktif dari semua distributor, cari dengan mengetik ID-nya) → Nama Salesman otomatis terisi
+            2. **Kode Toko** (pilih dari dropdown — daftar berisi seluruh toko dari semua distributor, cari dengan mengetik kode tokonya) → Nama Toko, Region, ASM, Nama Distributor, Kode Distributor otomatis terisi
+
+            ### ⚠️ VALIDASI KEPEMILIKAN DISTRIBUTOR:
+            Walaupun dropdown menampilkan seluruh Salesman ID dan Kode Toko dari semua distributor,
+            saat file diupload sistem akan tetap memvalidasi bahwa Salesman ID dan Kode Toko yang
+            dipilih benar-benar **milik distributor `{selected_dist_code}`**. Baris yang tidak sesuai
+            akan ditolak saat upload.
+
+            ### ✅ FORMAT DATA YANG BENAR:
+            - **Frekuensi PJP**: F4+ / F4 / F2 / F1
+            - **Hari**: Pilih dari dropdown
+            - **Minggu (kolom K)**: kelompok minggu — Ganjil / Genap / Ganjil+Genap
+              (F1 hanya Ganjil atau Genap; F4/F4+ hanya Ganjil+Genap)
+            - **Ket. Minggu (kolom L)**: minggu ke berapa PJP dijalankan
+                - F1 = 1 minggu → 1 / 2 / 3 / 4
+                - F2 = 2 minggu → 1,2 / 1,3 / 1,4 / 2,3 / 2,4 / 3,4.
+                  Ganjil→1,3 dan Genap→2,4 terisi otomatis; untuk kombinasi
+                  campuran (1,2 / 1,4 / 2,3 / 3,4) pilih Minggu Ganjil+Genap di kolom K
+                - F4 = 1,2,3,4 dan F4+ = 1,2,3,4,5 (otomatis)
+
+            ### 🔁 YANG TERJADI SAAT SUBMIT:
+            Submit **mengganti data PJP periode target (bulan berjalan)** distributor ini dengan isi file,
+            jadi file harus memuat PJP **semua salesman** distributor ini.
+
+            Data bulan-bulan sebelumnya tidak pernah dihapus.
+
+            ### 🆕 TOKO NOO (toko baru)
+            Toko yang masuk master bulan lalu atau bulan ini dan belum punya salesman otomatis ada di
+            **baris paling atas** template (berwarna kuning). Isi salesman untuk toko yang dikunjungi;
+            **toko yang tidak dikunjungi, hapus barisnya** (klik kanan nomor baris → *Delete*).
+            Baris NOO yang dibiarkan kosong ditolak.
+
+            ### 📞 BUTUH BANTUAN?
+            Hubungi tim support G2G
+            """)
+
+
+def _pjp_render_metrics(frame):
+    summary = pjp_period.summarize(frame)
+    columns = st.columns(4)
+    for column, (label, key) in zip(columns, [
+        ("Total baris", "rows"), ("Salesman unik", "salesmen"),
+        ("Toko unik", "stores"), ("Distributor unik", "distributors"),
+    ]):
+        column.metric(label, f"{summary[key]:,}")
+
+
+def _pjp_list_messages(items, limit=15):
+    for item in items[:limit]:
+        st.markdown(f"- {item}")
+    if len(items) > limit:
+        with st.expander(f"Tampilkan {len(items) - limit} lainnya"):
+            for item in items[limit:]:
+                st.markdown(f"- {item}")
+
+
+def _pjp_render_messages(errors, warnings):
+    if errors:
+        st.error(f"**❌ {len(errors)} ERROR** — perbaiki dulu sebelum submit:")
+        _pjp_list_messages(errors)
+    if warnings:
+        st.warning(f"**⚠️ {len(warnings)} PERINGATAN** — tidak memblokir submit:")
+        _pjp_list_messages(warnings)
+    if not errors:
+        st.success("✅ Validasi berhasil — tidak ada error.")
+
+
+def _pjp_render_preview(flagged, key_prefix, submits=True):
+    """Filters + table. The filters only change what is SHOWN; a submit always uses every row."""
+    def options(column):
+        if column not in flagged.columns:
+            return []
+        values = flagged[column].dropna().astype(str).str.strip()
+        return sorted(v for v in values.unique() if v)
+
+    with st.expander("🔎 Filter tampilan", expanded=True):
+        a1, a2, a3, a4 = st.columns(4)
+        salesman = a1.multiselect("Salesman", options("Nama Salesman"), key=f"{key_prefix}_salesman")
+        salesman_id = a2.text_input("Salesman ID", key=f"{key_prefix}_salesman_id")
+        kode_toko = a3.text_input("Kode Toko", key=f"{key_prefix}_kode_toko")
+        nama_toko = a4.text_input("Nama Toko", key=f"{key_prefix}_nama_toko")
+        b1, b2, b3, b4 = st.columns(4)
+        hari = b1.multiselect("Hari", DAY_OPTIONS, key=f"{key_prefix}_hari")
+        frekuensi = b2.multiselect("Frekuensi", FREQUENCY_OPTIONS, key=f"{key_prefix}_frekuensi")
+        distributor_options = options("Kode Distributor")
+        distributor = (
+            b3.multiselect("Distributor", distributor_options, key=f"{key_prefix}_distributor")
+            if len(distributor_options) > 1 else []
+        )
+        status = (
+            b4.multiselect("Status", options("Status"), key=f"{key_prefix}_status")
+            if "Status" in flagged.columns else []
+        )
+
+    shown = pjp_period.filter_rows(
+        flagged, salesman=salesman, salesman_id=salesman_id, kode_toko=kode_toko,
+        nama_toko=nama_toko, hari=hari, frekuensi=frekuensi, distributor=distributor, status=status,
+    )
+    st.caption(
+        f"Menampilkan **{len(shown):,}** dari **{len(flagged):,}** baris."
+        + (f" Filter hanya mengubah tampilan — submit memakai seluruh {len(flagged):,} baris." if submits else "")
+    )
+    st.dataframe(pjp_period.preview_view(shown), use_container_width=True, hide_index=True)
+
+
+def _pjp_view_saved(target_month):
+    """Read-only: what is stored for this distributor in any of the last months (the former
+    "Lihat PJP" tab). A toggle, not an expander: an expander runs its query even while closed."""
+    if not st.toggle("📋 Lihat PJP tersimpan", key="pjp_view_on"):
+        return
+    with st.container(border=True):
+        left, right = st.columns([3, 1])
+        month = left.selectbox("Snapshot Bulan", pjp_period.recent_months(target_month),
+                               format_func=pjp_period.month_label, key="pjp_view_month")
+        if right.button("🔄 Refresh", key="pjp_view_refresh", use_container_width=True):
+            load_pjp_snapshot.clear()
+        try:
+            rows = load_pjp_snapshot(selected_dist_code, month, None)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[pjp] viewing {month} failed: {exc}", file=sys.stderr)
+            st.error("Gagal memuat data PJP dari Database. Klik Refresh sebentar lagi.")
+            return
+        if rows is None or rows.empty:
+            st.info(f"Tidak ada data PJP untuk distributor **{selected_dist_name}** pada bulan "
+                    f"**{pjp_period.month_label(month)}**.")
+            return
+        view = pjp_period.snapshot_view(rows)
+        _pjp_render_metrics(view)
+        _pjp_render_preview(view, "pjp_view", submits=False)
+        st.download_button(
+            "⬇️ Download CSV",
+            data=pjp_period.snapshot_csv(rows),
+            file_name=f"PJP_{selected_dist_code}_{month}.csv",
+            mime="text/csv",
+            key="pjp_view_csv",
+        )
+
+
+# ── The question ─────────────────────────────────────────────────────────────
+
+_PJP_PATH_TEXT = {
+    pjp_period.PATH_SAME: "Seluruh PJP bulan lalu **disalin otomatis** ke bulan ini untuk semua salesman, lalu "
+                          "toko NOO (bila ada) dipetakan ke salesman dan jadwalnya.",
+    pjp_period.PATH_ALL: "Anda **mengunggah seluruh PJP**. File baru menggantikan PJP semua salesman.",
+}
+
+
+def _pjp_choose_path(source_month, target_month):
+    """The locked path, or None while the question is not confirmed.
+
+    The two answers are exclusive: once confirmed there is no way to the other one until the update
+    is saved (a new login starts over, nothing having been written).
+    """
+    held = st.session_state.get("_pjp_path")
+    if held and held[0] == (selected_dist_code, target_month):
+        st.success(f"🔒 **Jalur dipilih: {held[1]}.** Jalur tidak bisa diganti sampai data disimpan.")
+        return held[1]
+
+    previous, load_error = _pjp_load_snapshot_safely(source_month)
+    can_copy = previous is not None and not previous.empty     # "Tidak berubah" copies last month
+    st.markdown("### 1️⃣ Apakah PJP bulan ini berubah?")
+    if load_error:
+        st.error(f"{load_error} Sementara ini hanya upload seluruh PJP yang bisa dipilih.")
+    elif not can_copy:
+        st.info(f"Belum ada data PJP periode **{pjp_period.month_label(source_month)}**, jadi tidak ada yang "
+                "bisa disalin: unggah seluruh PJP.")
+    answer = st.radio(
+        "Apakah PJP bulan ini berubah?",
+        [pjp_period.ANSWER_SAME, pjp_period.ANSWER_CHANGED] if can_copy else [pjp_period.ANSWER_CHANGED],
+        index=None, key="pjp_q_changed", horizontal=True, label_visibility="collapsed",
+    )
+    path = pjp_period.path_of(answer)
+    if path:
+        st.info(_PJP_PATH_TEXT[path])
+    st.caption("Pilih satu jalur. Setelah dikonfirmasi, jalur tidak bisa diganti sampai data disimpan.")
+    if st.button("✅ Pilih jalur ini", key="pjp_path_confirm", type="primary", disabled=path is None):
+        st.session_state["_pjp_path"] = ((selected_dist_code, target_month), path)
+        st.rerun()
+    return None
+
+
+# ── Shared pieces of the paths ───────────────────────────────────────────────
+
+def _pjp_noo_template_rows(noo):
+    """The NOO rows that go on top of a downloaded template: mapped this month (filled) + the rest."""
+    parts = [p for p in (noo.carried, pjp_period.noo_blank_rows(noo.pending)) if len(p)]
+    return (pd.concat(parts, ignore_index=True) if parts
+            else pd.DataFrame(columns=pjp_period.TEMPLATE_INPUT_COLUMNS))
+
+
+def _pjp_offer_template(baseline, noo_rows, file_name):
+    """The download of the official template with the NOO rows on top of the baseline."""
+    roster = st.session_state.pjp_salesman_all_df
+    offered = tuple(noo_rows["Kode Toko"])
+    rows = baseline if baseline is not None else pd.DataFrame(columns=pjp_period.TEMPLATE_INPUT_COLUMNS)
+    if len(noo_rows):
+        rows = pd.concat([noo_rows, rows], ignore_index=True) if len(rows) else noo_rows
+    template_key = pjp_period.signature_of(
+        selected_dist_code, file_name, offered,
+        pjp_period.df_digest(rows), _pjp_roster_stamp(roster), _pjp_store_stamp(store_df),
+    )
+    template_args = (
+        roster, store_df, rows, template_key,
+        selected_dist_code, selected_dist_name, selected_dist_asm, selected_dist_region,
+        offered,
+    )
+    # The workbook holds 30,000 formatted, formula-driven rows and takes tens of seconds to build.
+    # It is built on request, not on every visit: every salesman or period is a different workbook,
+    # and building each one while the page loads would freeze the upload and preview below it.
+    prepared = st.session_state.setdefault("_pjp_template_ready", set())
+    if template_key in prepared:
+        st.download_button(
+            "⬇️ Download Template PJP",
+            data=_cached_baseline_excel(*template_args),
+            file_name=file_name,
+            mime=_PJP_XLSX_MIME,
+            use_container_width=True,
+            type="primary",
+            key="pjp_download",
+        )
+    else:
+        st.caption(
+            "Template berisi 30.000 baris berformat dan berumus, jadi pembuatannya butuh waktu "
+            "(sekitar satu menit). Klik tombol di bawah, lalu tombol download akan muncul."
+        )
+        if st.button("⚙️ Siapkan Template untuk Diunduh", key="pjp_prepare",
+                     type="primary", use_container_width=True):
+            _cached_baseline_excel(*template_args)
+            prepared.add(template_key)
+            st.rerun()
+
+
+def _pjp_uploader():
+    """The edited template; -> its bytes, or None while there is no file."""
+    st.warning(
+        "File yang diupload **harus menggunakan template resmi**. "
+        "Sistem akan memvalidasi bahwa setiap Salesman ID dan Kode Toko yang dipilih "
+        "benar-benar milik distributor ini — baris yang bukan milik distributor ini akan ditolak."
+    )
+    uploaded = st.file_uploader(
+        "Pilih file Excel PJP (.xlsx)",
+        type=["xlsx"],
+        key=f"pjp_update_uploader_{st.session_state.get('_pjp_upload_nonce', 0)}",
+    )
+    if uploaded is None:
+        st.caption("Belum ada file. Preview dan filter muncul setelah file diupload.")
+        return None
+    return uploaded.getvalue()
+
+
+def _pjp_check_upload(data, target_month, baseline, noo, noo_error, noo_rows):
+    """Parse and validate an uploaded PJP file (cached per content).
+
+    The file is the whole distributor, so every NOO row left in it must be filled in or deleted.
+    """
+    roster = st.session_state.pjp_salesman_all_df
+    noo_codes = [] if noo is None else noo.codes
+    offered = list(dict.fromkeys(str(c).upper() for c in noo_rows["Kode Toko"]))
+    signature = pjp_period.signature_of(
+        selected_dist_code, pjp_period.bytes_digest(data), target_month,
+        _pjp_roster_stamp(roster), _pjp_store_stamp(store_df),
+        "nobase" if baseline is None else pjp_period.df_digest(baseline),
+        "unchecked" if noo is None else (noo.codes, noo.pending_codes, offered),
+    )
+
+    def build():
+        parsed, problem = _pjp_parse_upload(data, roster, target_month)
+        blank = []                              # NOO stores whose row is still there but empty
+        if not problem and parsed is not None:
+            parsed, blank = pjp_period.split_untouched_noo(parsed, noo_codes)
+        if problem or parsed is None or parsed.empty:
+            return {"parsed": parsed, "problem": problem, "errors": [], "warnings": []}
+        errors, warnings = _pjp_validate_candidate(parsed, selected_dist_code, roster)
+        deleted = [c for c in pjp_period.uncovered_stores(parsed, offered) if c not in blank]
+        if noo_error:
+            errors.append("Pemeriksaan toko NOO gagal, jadi submit dikunci. Muat ulang halaman atau coba lagi.")
+        elif blank:
+            errors.append(pjp_period.noo_blank_message(blank, noo.stores))
+        if deleted:
+            warnings.append(pjp_period.noo_skipped_message(deleted, noo.stores))
+        status = pjp_period.annotate_changes(parsed, baseline) if baseline is not None else None
+        return {
+            "parsed": parsed, "problem": None, "errors": errors, "warnings": warnings,
+            "status": pjp_period.mark_noo(status, parsed, noo_codes),
+            "change": pjp_period.change_counts(parsed, baseline) if baseline is not None else {},
+        }
+
+    result = dict(_pjp_cached("_pjp_upload_result", signature, build))
+    result["signature"] = signature
+    return result
+
+
+def _pjp_show_upload(result, source_month) -> bool:
+    """Preview of the uploaded file; -> False when there is nothing in it to submit."""
+    parsed = result["parsed"]
+    if result["problem"]:
+        st.error(result["problem"])
+        return False
+    if parsed is None or parsed.empty:
+        st.warning("Tidak ada data di file yang diupload.")
+        return False
+    _pjp_render_metrics(parsed)
+    if result["change"]:
+        c = result["change"]
+        st.caption(
+            f"Dibanding periode {source_month}: **{c['baru']:,}** baris baru · **{c['berubah']:,}** berubah · "
+            f"**{c['sama']:,}** sama · **{c['dihapus']:,}** dihapus."
+        )
+    _pjp_render_messages(result["errors"], result["warnings"])
+    flagged = pjp_period.with_flags(parsed, result.get("status"), pjp_period.rows_with_errors(result["errors"]))
+    _pjp_render_preview(flagged, f"pjp_up_{result['signature'][:8]}")
+    return True
+
+
+def _pjp_check_copy(slot, template, target_month):
+    """Last month's rows re-validated against TODAY's masters -> (parsed, errors, warnings, signature)."""
+    roster = st.session_state.pjp_salesman_all_df
+    signature = pjp_period.signature_of(
+        pjp_period.df_digest(template), target_month, _pjp_roster_stamp(roster), _pjp_store_stamp(store_df),
+    )
+
+    def build():
+        # Same normalisation and auto-fill as an uploaded workbook; row numbers are 1-based
+        # positions in the table below. Rows are NOT dropped here: a stored row with no store
+        # code must surface as an error, not vanish.
+        parsed = parse_template_frame(template, roster, store_df, header_row=-1)
+        parsed["snapshot_month"] = target_month
+        errors, warnings = _pjp_validate_candidate(parsed, selected_dist_code, roster)
+        return parsed, errors, warnings
+
+    parsed, errors, warnings = _pjp_cached(slot, signature, build)
+    return parsed, errors, warnings, signature
+
+
+def _pjp_render_copy(slot, template, target_month):
+    """Show what will be copied -> the rows to copy, or None while they block the submit.
+
+    Rows that no longer pass today's masters are never copied silently: the user fixes the master
+    data, or explicitly chooses to copy only the rows that are still valid.
+    """
+    parsed, errors, warnings, signature = _pjp_check_copy(slot, template, target_month)
+    _pjp_render_metrics(parsed)
+    _pjp_render_messages(errors, warnings)
+    bad_rows = pjp_period.rows_with_errors(errors)
+    _pjp_render_preview(pjp_period.with_flags(parsed, None, bad_rows), f"{slot}_{signature[:8]}")
+    if not errors:
+        return parsed
+    if pjp_period.non_row_errors(errors):
+        st.error("Ada masalah yang berlaku untuk seluruh data, jadi penyalinan tidak dapat dilakukan.")
+        _pjp_back_to_start(f"pjp_back_{slot}")
+        return None
+    if st.checkbox(
+        f"Salin hanya baris yang valid dan lewati {len(bad_rows):,} baris bermasalah",
+        key=f"pjp_skip_{signature[:8]}",
+        help="Baris yang dilewati tidak ditulis ke periode target. Bila baris itu masih diperlukan, perbaiki "
+             "data masternya dulu (misalnya aktifkan kembali salesman-nya di Kelola Salesman).",
+    ):
+        return pjp_period.drop_rows(parsed, bad_rows)
+    st.caption("Tombol submit aktif bila semua baris valid, atau bila opsi 'salin hanya baris yang valid' dipilih.")
+    return None
+
+
+def _pjp_carried_rows(template, target_month):
+    """NOO rows mapped earlier this month -> (the still valid ones or None, codes of the broken stores)."""
+    if template is None or not len(template):
+        return None, []
+    parsed, errors, _, _ = _pjp_check_copy("_pjp_noo_carried", template, target_month)
+    if not errors:
+        return parsed, []
+    bad = pjp_period.rows_with_errors(errors) or set(parsed[pjp_period.ROW_COL])
+    codes = parsed["kode_toko"].astype(str).str.upper()
+    broken = sorted(set(codes[parsed[pjp_period.ROW_COL].isin(bad)]))     # every row of such a store
+    return parsed[~codes.isin(broken)].reset_index(drop=True), broken
+
+
+def _pjp_carried_notes(carried, broken):
+    if broken:
+        st.warning(f"{len(broken):,} toko NOO yang sudah di-mapping bulan ini tidak lagi lolos validasi "
+                   "(misalnya salesman-nya sudah nonaktif), jadi perlu di-mapping ulang.")
+    stores = 0 if carried is None else int(carried["kode_toko"].nunique())
+    if stores:
+        st.info(f"**{stores:,} toko NOO** sudah di-mapping pada bulan ini — mapping tersebut ikut dibawa.")
+
+
+def _pjp_noo_mapping(noo, pending, target_month):
+    """The list of `pending` NOO stores, their small template and its upload.
+
+    The file is required: it is where "not visited" is decided.
+    -> (may the submit go ahead, parsed NOO rows or None)
+    """
+    roster = st.session_state.pjp_salesman_all_df
+    codes = [str(c).upper() for c in pending["store_code"]]
+    st.warning(
+        f"🆕 **{len(codes):,} toko NOO belum di-mapping**: {_pjp_noo_rule(target_month)}. "
+        "**Download template di bawah, isi salesman untuk toko yang dikunjungi, hapus baris toko yang "
+        "tidak dikunjungi, lalu upload.**"
+    )
+    _pjp_render_noo_list(pending)
+
+    own_stores = store_df[store_df["distributor_code"] == selected_dist_code]
+    template_key = pjp_period.signature_of(
+        "noo", selected_dist_code, target_month, codes, _pjp_roster_stamp(roster), _pjp_store_stamp(own_stores))
+    st.download_button(
+        "⬇️ Download Template Toko NOO",
+        data=_cached_baseline_excel(
+            roster, own_stores, pjp_period.noo_blank_rows(pending), template_key, selected_dist_code,
+            selected_dist_name, selected_dist_asm, selected_dist_region, (), _PJP_NOO_SPARE_ROWS),
+        file_name=pjp_period.noo_template_file_name(selected_dist_code, target_month),
+        mime=_PJP_XLSX_MIME,
+        use_container_width=True,
+        key="pjp_noo_download",
+    )
+    uploaded = st.file_uploader(
+        "Upload mapping toko NOO (.xlsx)",
+        type=["xlsx"],
+        key=f"pjp_noo_uploader_{st.session_state.get('_pjp_upload_nonce', 0)}",
+    )
+    if uploaded is None:
+        return False, None
+
+    data = uploaded.getvalue()
+
+    def build_upload():
+        parsed, problem = _pjp_parse_upload(data, roster, target_month)
+        if problem:
+            return None, [problem], [], []
+        parsed, empty = pjp_period.split_untouched_noo(parsed, noo.codes)
+        if parsed.empty:                      # every row deleted (or left empty)
+            return None, [], [], empty
+        found, notes = _pjp_validate_candidate(parsed, selected_dist_code, roster)
+        found += pjp_period.rows_outside_stores(parsed, noo.codes)
+        return parsed, found, notes, empty
+
+    rows, errors, warnings, blank = _pjp_cached(
+        "_pjp_noo_result",
+        pjp_period.signature_of(target_month, pjp_period.bytes_digest(data), codes, noo.codes,
+                                _pjp_roster_stamp(roster), _pjp_store_stamp(store_df)),
+        build_upload,
+    )
+    errors, warnings = list(errors), list(warnings)      # the cached lists stay untouched
+    deleted = [c for c in pjp_period.uncovered_stores(rows, codes) if c not in blank]
+    if blank:
+        errors.append(pjp_period.noo_blank_message(blank, noo.stores))
+    if deleted:
+        warnings.append(pjp_period.noo_skipped_message(deleted, noo.stores))
+    _pjp_render_messages(errors, warnings)
+    if rows is not None:
+        flagged = pjp_period.with_flags(
+            rows, pjp_period.mark_noo(None, rows, noo.codes), pjp_period.rows_with_errors(errors))
+        st.dataframe(pjp_period.preview_view(flagged), use_container_width=True, hide_index=True)
+    return not errors, rows
+
+
+def _pjp_noo_counts(data, noo_codes):
+    """(NOO stores that `data` visits, NOO stores it leaves out)."""
+    left_out = len(pjp_period.uncovered_stores(data, noo_codes))
+    return len(noo_codes) - left_out, left_out
+
+
+def _pjp_queue_plan(path, source_month, target_month, data, noo_codes, **details):
+    """Read the current month once more, say what of it would be lost, and open the confirmation."""
+    existing = _pjp_read_target_rows(target_month)
+    saved = None if existing is None else pjp_period.stored_rows_to_template_frame(existing)
+    notices = ()
+    if path == pjp_period.PATH_SAME:
+        details.update(change={} if saved is None else pjp_period.change_counts(data, saved),
+                       change_basis=f"data {target_month} saat ini")
+    if path != pjp_period.PATH_ALL:          # a full upload replaces everything by intention
+        if saved is None:
+            notices = ("PJP bulan ini tidak dapat dibaca, jadi tidak bisa diperiksa apakah ada perubahan "
+                       "yang sudah tersimpan yang akan tertimpa.",)
+        else:
+            lost = pjp_period.overwritten_salesmen(saved, data)
+            if lost:
+                pairs = pjp_period.salesman_pairs(existing)
+                who = [f"{' / '.join(n for i, n in pairs if i == sid and n) or '-'} ({sid or 'tanpa ID'})"
+                       for sid in lost]
+                notices = (pjp_period.overwritten_message(who),)
+    mapped, unmapped = _pjp_noo_counts(data, noo_codes)
+    st.session_state["_pjp_pending_plan"] = pjp_period.UpdatePlan(
+        mode=path,
+        source_month=source_month,
+        target_month=target_month,
+        dist_code=selected_dist_code,
+        dist_name=selected_dist_name,
+        data=data,
+        existing_target_rows=None if existing is None else len(existing),
+        noo_mapped=mapped,
+        noo_unmapped=unmapped,
+        noo_seen=tuple(noo_codes),
+        notices=notices,
+        **details,
+    )
+
+
+# ── The three paths ──────────────────────────────────────────────────────────
+
+def _pjp_path_same(source_month, target_month):
+    """Tidak berubah: copy last month for every salesman, then the NOO stores."""
+    previous, load_error = _pjp_load_snapshot_safely(source_month)
+    if load_error or previous is None or previous.empty:
+        st.error(load_error or f"Tidak ada data PJP periode {pjp_period.month_label(source_month)} untuk disalin.")
+        _pjp_back_to_start("pjp_back_same")
+        return
+
+    st.markdown("### 2️⃣ Salin Seluruh PJP Bulan Lalu")
+    st.info(
+        f"Data PJP periode **{pjp_period.month_label(source_month)}** untuk semua salesman disalin apa adanya "
+        f"ke periode **{pjp_period.month_label(target_month)}** — tanpa download atau upload Excel. "
+        "Sebelum disalin, setiap baris diperiksa ulang terhadap master salesman dan toko saat ini."
+    )
+    template = pjp_period.stored_rows_to_template_frame(previous)
+    to_copy = _pjp_render_copy("_pjp_same_result", template, target_month)
+
+    st.markdown("### 3️⃣ Cek Mapping Toko NOO")
+    noo_ok, extra, noo_codes = _pjp_noo_check_step(target_month)
+
+    st.markdown("### 4️⃣ Salin")
+    ready = noo_ok and to_copy is not None and len(to_copy) > 0
+    added = 0 if extra is None else len(extra)
+    if ready and added:
+        st.caption(f"Akan disimpan: **{len(to_copy):,}** baris bulan lalu + **{added:,}** baris toko NOO.")
+    if st.button("🚀 Salin ke periode ini", key="pjp_submit", type="primary", disabled=not ready):
+        _pjp_queue_plan(
+            pjp_period.PATH_SAME, source_month, target_month,
+            pjp_period.combine_rows(to_copy, extra) if added else to_copy, noo_codes,
+            skipped_rows=len(template) - len(to_copy),
+            source_note=f"{len(to_copy):,} baris disalin apa adanya" + (
+                f" + {added:,} baris toko NOO" if added else ""),
+        )
+
+
+def _pjp_noo_check_step(target_month):
+    """The "Cek Mapping Toko NOO" step of the full copy -> (may go ahead, rows to add, NOO codes)."""
+    st.caption("Penyalinan hanya membawa toko bulan lalu. Periksa dulu apakah ada toko baru yang belum punya salesman.")
+    check = pjp_period.signature_of(selected_dist_code, target_month)
+    if st.button("🔍 Cek Mapping Toko NOO", key="pjp_noo_check", use_container_width=True):
+        st.session_state["_pjp_noo_checked"] = check
+        load_pjp_noo_stores.clear()      # an explicit check always looks again
+        load_pjp_snapshot.clear()
+    if st.session_state.get("_pjp_noo_checked") != check:
+        st.info("Klik **Cek Mapping Toko NOO** dahulu. Tombol salin aktif setelah pengecekan.")
+        return False, None, []
+
+    noo, error = _pjp_noo_state(target_month)
+    if error:
+        st.error(f"{error} Penyalinan dikunci sampai pemeriksaan berhasil.")
+        return False, None, []
+    _pjp_noo_unmappable_note(noo)
+
+    # NOO stores mapped earlier this month come along with their mapping, if it is still valid.
+    carried, broken = _pjp_carried_rows(noo.carried, target_month)
+    _pjp_carried_notes(carried, broken)
+    pending = noo.pending
+    if broken:
+        again = noo.stores[noo.stores["store_code"].str.upper().isin(broken)]
+        pending = pd.concat([pending, again], ignore_index=True)
+    if not len(pending):
+        st.success("✅ Semua toko NOO sudah punya salesman." if len(noo.codes)
+                   else "✅ Tidak ada toko NOO yang perlu di-mapping.")
+        return True, carried, noo.codes
+
+    ok, rows = _pjp_noo_mapping(noo, pending, target_month)
+    if not ok:
+        st.caption("Tombol salin aktif setelah file toko NOO di-upload tanpa ERROR.")
+        return False, None, noo.codes
+    extra = pjp_period.combine_rows(carried, rows)
+    return True, extra if len(extra) else None, noo.codes
+
+
+def _pjp_template_stage_notes():
+    """Informational only: the dropdowns list every distributor; ownership is checked on upload."""
+    if st.session_state.pjp_salesman_df.empty:
+        st.warning(
+            "⚠️ Tidak ada Salesman ID aktif yang tercatat untuk distributor ini. "
+            "Dropdown Salesman ID pada template tetap menampilkan seluruh salesman aktif dari semua "
+            "distributor, namun baris dengan Salesman ID yang bukan milik distributor ini akan ditolak saat upload."
+        )
+    if store_df[store_df["distributor_code"] == selected_dist_code].empty:
+        st.warning(
+            "⚠️ Tidak ada data toko yang tercatat untuk distributor ini. "
+            "Dropdown Kode Toko pada template tetap menampilkan seluruh toko dari semua distributor, "
+            "namun baris dengan Kode Toko yang bukan milik distributor ini akan ditolak saat upload."
+        )
+
+
+def _pjp_path_all(source_month, target_month):
+    """Berubah, seluruh PJP: template of last month, upload, preview, replace."""
+    _pjp_render_guide()
+    _pjp_template_stage_notes()
+
+    st.markdown("### 2️⃣ Download Template (berisi PJP periode sebelumnya)")
+    previous, load_error = _pjp_load_snapshot_safely(source_month)
+    baseline = None if previous is None else pjp_period.stored_rows_to_template_frame(previous)
+    if load_error:
+        st.error(f"{load_error} Template kosong tetap bisa diunduh, tetapi tidak berisi data periode sebelumnya.")
+    elif len(baseline):
+        st.success(
+            f"✅ Template berisi **{len(baseline):,} baris** PJP periode "
+            f"**{pjp_period.month_label(source_month)}** semua salesman sebagai baseline. "
+            "Semua baris bisa diedit: ubah, tambah, atau hapus."
+        )
+    else:
+        st.info(f"Belum ada data PJP periode **{pjp_period.month_label(source_month)}**. "
+                "Template yang diunduh kosong — isi dari awal.")
+
+    # NOO stores go on top of the sheet, already filled in if they were mapped earlier this month.
+    noo, noo_error = _pjp_noo_state(target_month)
+    noo_rows = (pd.DataFrame(columns=pjp_period.TEMPLATE_INPUT_COLUMNS) if noo is None
+                else _pjp_noo_template_rows(noo))
+    if noo_error:
+        st.error(f"{noo_error} Submit dikunci sampai pemeriksaan berhasil.")
+    elif len(noo_rows):
+        st.warning(
+            f"🆕 **{len(set(noo_rows['Kode Toko'])):,} toko NOO** ikut dimasukkan di **baris paling atas** "
+            f"template (berwarna kuning): {_pjp_noo_rule(target_month)}. "
+            "**Isi salesman-nya, atau hapus barisnya bila toko tidak dikunjungi.** Baris yang dibiarkan "
+            "kosong ditolak."
+        )
+        _pjp_render_noo_list(noo.stores[noo.stores["store_code"].isin(set(noo_rows["Kode Toko"]))])
+    if noo is not None:
+        _pjp_noo_unmappable_note(noo)
+    _pjp_offer_template(baseline, noo_rows, pjp_period.template_file_name(
+        selected_dist_code, source_month, target_month))
+
+    st.markdown("### 3️⃣ Upload File yang Sudah Diedit")
+    data = _pjp_uploader()
+    if data is None:
+        return
+    result = _pjp_check_upload(data, target_month, baseline, noo, noo_error, noo_rows)
+
+    st.markdown("### 4️⃣ Preview & Submit")
+    if not _pjp_show_upload(result, source_month):
+        return
+    if result["errors"]:
+        st.caption("Tombol submit aktif setelah semua ERROR diperbaiki dan file diupload ulang.")
+    if st.button("🚀 Submit Update PJP", key="pjp_submit", type="primary", disabled=bool(result["errors"])):
+        _pjp_queue_plan(
+            pjp_period.PATH_ALL, source_month, target_month, result["parsed"],
+            [] if noo is None else noo.codes,
+            source_note=(f"{len(baseline):,} baris dipakai sebagai baseline template"
+                         if baseline is not None else "data periode sebelumnya tidak dapat dimuat"),
+            change=result["change"],
+            change_basis="periode sumber (baseline template)",
+        )
+
+
+def render_pjp_update_page():
+    st.title("🗓️ Update PJP")
+    st.caption(f"Distributor: **{selected_dist_name}** ({selected_dist_code})")
+    _show_flash()
+
+    target_month = pjp_period.current_snapshot_month()
+    source_month = pjp_period.previous_snapshot_month()
+    st.info(
+        f"📅 **Periode target:** {pjp_period.month_label(target_month)} — bulan berjalan, ditentukan otomatis "
+        f"dari tanggal sistem. **Periode sumber:** {pjp_period.month_label(source_month)} — bulan sebelumnya. "
+        "Update mengganti data periode target distributor ini; "
+        "**data bulan-bulan sebelumnya tidak pernah dihapus** dan tetap tersimpan sebagai riwayat."
+    )
+
+    _pjp_view_saved(target_month)
+
+    path = _pjp_choose_path(source_month, target_month)
+    if path == pjp_period.PATH_SAME:
+        _pjp_path_same(source_month, target_month)
+    elif path == pjp_period.PATH_ALL:
+        _pjp_path_all(source_month, target_month)
+
+    # Drawn last, from session state, so it survives full re-runs (see _pjp_confirm_dialog).
+    pending = st.session_state.get("_pjp_pending_plan")
+    if pending is not None:
+        _pjp_confirm_dialog(pending)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -4231,445 +5193,8 @@ if PAGES[selected_page] == "salesman":
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# PAGE: PJP TEMPLATE
+# PAGE: UPDATE PJP
 # ══════════════════════════════════════════════════════════════════════════════
 
 elif PAGES[selected_page] == "pjp_template":
-    st.title("🗓️ PJP Template")
-    st.caption(f"Distributor: **{selected_dist_name}** ({selected_dist_code})")
-
-    tab_download, tab_update, tab_view = st.tabs(
-        [
-            "📥 Download Template",
-            "🔄 Update PJP",
-            "📋 Lihat PJP",
-        ]
-    )
-
-    # ── Tab 1: Download ───────────────────────────────────────────────────────
-    with tab_download:
-        st.subheader("📥 Download PJP Template")
-
-        with st.expander("📖 Panduan Pengisian", expanded=False):
-            st.markdown("""
-            ### ⚡ ATURAN DASAR:
-            - **1 file = 1 distributor** (tidak boleh campur)
-            - **Semua kolom "Wajib Diisi" harus terisi**
-            - **Jangan edit kolom hasil auto-fill** (Nama Salesman, Nama Toko, Region, ASM, Nama Distributor, Kode Distributor)
-
-            ### 🔄 URUTAN PENGISIAN (WAJIB!):
-            1. **Salesman ID** (pilih dari dropdown — daftar berisi seluruh salesman aktif dari semua distributor, cari dengan mengetik ID-nya) → Nama Salesman otomatis terisi
-            2. **Kode Toko** (pilih dari dropdown — daftar berisi seluruh toko dari semua distributor, cari dengan mengetik kode tokonya) → Nama Toko, Region, ASM, Nama Distributor, Kode Distributor otomatis terisi
-
-            ### ⚠️ VALIDASI KEPEMILIKAN DISTRIBUTOR:
-            Walaupun dropdown menampilkan seluruh Salesman ID dan Kode Toko dari semua distributor,
-            saat file diupload sistem akan tetap memvalidasi bahwa Salesman ID dan Kode Toko yang
-            dipilih benar-benar **milik distributor `{selected_dist_code}`**. Baris yang tidak sesuai
-            akan ditolak saat upload.
-
-            ### ✅ FORMAT DATA YANG BENAR:
-            - **Frekuensi PJP**: F4+ / F4 / F2 / F1
-            - **Hari**: Pilih dari dropdown
-            - **Minggu (kolom K)**: kelompok minggu — Ganjil / Genap / Ganjil+Genap
-              (F1 hanya Ganjil atau Genap; F4/F4+ hanya Ganjil+Genap)
-            - **Ket. Minggu (kolom L)**: minggu ke berapa PJP dijalankan
-                - F1 = 1 minggu → 1 / 2 / 3 / 4
-                - F2 = 2 minggu → 1,2 / 1,3 / 1,4 / 2,3 / 2,4 / 3,4.
-                  Ganjil→1,3 dan Genap→2,4 terisi otomatis; untuk kombinasi
-                  campuran (1,2 / 1,4 / 2,3 / 3,4) pilih Minggu Ganjil+Genap di kolom K
-                - F4 = 1,2,3,4 dan F4+ = 1,2,3,4,5 (otomatis)
-
-            ### 📞 BUTUH BANTUAN?
-            Hubungi tim support G2G
-            """)
-
-        # ── Full (all-distributor) datasets used to populate the Excel
-        # dropdowns — per the new requirement, Salesman ID and Kode Toko
-        # are no longer scoped to `selected_dist_code` here. Distributor
-        # ownership is still enforced separately at upload-validation time
-        # (Tab 2, using the distributor-scoped datasets there).
-        pjp_salesman_df_excel = st.session_state.pjp_salesman_all_df
-        pjp_store_df_excel = store_df
-
-        # Distributor-scoped subsets, kept only to warn if THIS distributor
-        # currently has no active salesman / stores of its own — purely
-        # informational, does not affect what appears in the Excel dropdown.
-        _dist_salesman_df = st.session_state.pjp_salesman_df
-        _dist_store_df = store_df[store_df["distributor_code"] == selected_dist_code]
-
-        if _dist_salesman_df.empty:
-            st.warning(
-                "⚠️ Tidak ada Salesman ID aktif yang tercatat untuk distributor ini. "
-                "Dropdown Salesman ID pada template tetap menampilkan seluruh salesman aktif dari semua "
-                "distributor, namun baris dengan Salesman ID yang bukan milik distributor ini akan ditolak saat upload."
-            )
-        if _dist_store_df.empty:
-            st.warning(
-                "⚠️ Tidak ada data toko yang tercatat untuk distributor ini. "
-                "Dropdown Kode Toko pada template tetap menampilkan seluruh toko dari semua distributor, "
-                "namun baris dengan Kode Toko yang bukan milik distributor ini akan ditolak saat upload."
-            )
-
-        @st.cache_data(show_spinner="Menyiapkan template Excel...")
-        def _cached_pjp_excel(
-            _salesman_df, _store_df, _dist_code, _dist_name, _dist_asm, _dist_region
-        ):
-            return create_pjp_excel(
-                pd.DataFrame(columns=[c for c, _, _ in PJP_COLS]),
-                _salesman_df,
-                _store_df,
-                _dist_code,
-                _dist_name,
-                _dist_asm,
-                _dist_region,
-            )
-
-        pjp_excel = _cached_pjp_excel(
-            pjp_salesman_df_excel,
-            pjp_store_df_excel,
-            selected_dist_code,
-            selected_dist_name,
-            selected_dist_asm,
-            selected_dist_region,
-        )
-
-        st.download_button(
-            "⬇️ Download PJP Template",
-            data=pjp_excel.getvalue(),
-            file_name=f"PJP_Template_{selected_dist_code}_{datetime.now().strftime('%Y%m%d')}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
-            type="primary",
-        )
-
-    # ── Tab 2: Update PJP ─────────────────────────────────────────────────────
-    with tab_update:
-        st.subheader("🔄 Update Daftar PJP")
-        st.info(
-            "Fitur ini memungkinkan **User** untuk memperbarui data PJP dengan memilih "
-            "berdasarkan **Distributor** atau **Salesman** tertentu. "
-            "Data PJP **bulan berjalan** (ditentukan otomatis dari tanggal sistem) untuk filter yang "
-            "dipilih akan **dihapus** dan diganti dengan data baru dari file yang diupload. "
-            "**Data PJP bulan-bulan sebelumnya tidak pernah dihapus** dan tetap tersimpan sebagai riwayat — "
-            "tidak perlu memilih bulan/tahun secara manual."
-        )
-
-        st.markdown("### 1️⃣ Pilih Scope Update")
-        update_scope = st.radio(
-            "Update berdasarkan:",
-            ["Distributor (semua salesman)", "Salesman tertentu"],
-            key="pjp_update_scope",
-            horizontal=True,
-        )
-
-        scope_dist_code = None
-        scope_salesman = None
-
-        if update_scope == "Distributor (semua salesman)":
-            st.markdown(
-                f"Scope: semua PJP milik distributor **{selected_dist_name}** (`{selected_dist_code}`) "
-                "akan diganti."
-            )
-            scope_dist_code = selected_dist_code
-
-        else:
-            st.markdown("Pilih salesman yang PJP-nya ingin diperbarui:")
-
-            sal_list_df = st.session_state.get("salesman_df", pd.DataFrame())
-
-            if sal_list_df.empty:
-                st.warning("Tidak ada salesman aktif untuk distributor ini.")
-                st.stop()
-
-            if "is_active" in sal_list_df.columns:
-                active_sal = sal_list_df[sal_list_df["is_active"] == True]
-            else:
-                active_sal = sal_list_df
-
-            sal_name_options = sorted(
-                active_sal["nama_salesman"].dropna().astype(str).unique().tolist()
-            )
-            if not sal_name_options:
-                st.warning("Tidak ada salesman aktif yang ditemukan.")
-                st.stop()
-
-            chosen_salesman = st.selectbox(
-                "Pilih Salesman:",
-                sal_name_options,
-                key="pjp_update_salesman_select",
-            )
-            scope_salesman = chosen_salesman
-            scope_dist_code = selected_dist_code
-
-        st.markdown("### 2️⃣ Upload File PJP Baru")
-        st.warning(
-            "File yang diupload **harus menggunakan template resmi**. "
-            "Sistem akan memvalidasi bahwa setiap Salesman ID dan Kode Toko yang dipilih "
-            "benar-benar milik distributor yang dipilih di atas — baris yang bukan milik "
-            "distributor ini akan ditolak."
-        )
-
-        uploaded_update = st.file_uploader(
-            "Pilih file Excel PJP baru (.xlsx)", type=["xlsx"], key="pjp_update_uploader"
-        )
-
-        if uploaded_update:
-            try:
-                xl_u = pd.ExcelFile(uploaded_update)
-            except Exception as e:
-                st.error(f"Gagal membaca file: {e}")
-                st.stop()
-
-            if "PJP Template" not in xl_u.sheet_names:
-                st.error(
-                    "Sheet 'PJP Template' tidak ditemukan. Gunakan template resmi."
-                )
-                st.stop()
-
-            # Use the FULL (unscoped, all-distributor) salesman/store
-            # datasets for the actual existence lookup — NOT a
-            # distributor-pre-filtered subset. Pre-filtering before the
-            # lookup conflates two different checks ("does this
-            # store/salesman exist at all?" vs "does it belong to the
-            # selected distributor?"): if a store's distributor_code field
-            # doesn't line up exactly with selected_dist_code for any
-            # reason, it silently disappears from a pre-filtered subset and
-            # gets wrongly reported as "not found" even though it's a
-            # perfectly real store — just (apparently) under a different
-            # distributor. Looking it up in the full dataset first, and
-            # then checking ownership separately in validate_pjp_df() by
-            # comparing the row's own distributor_code to
-            # selected_dist_code, gives accurate diagnostics either way.
-            pjp_salesman_lookup_df = st.session_state.pjp_salesman_all_df
-            pjp_store_lookup_df = store_df
-
-            try:
-                pjp_new_df = read_template_sheet(
-                    uploaded_update, "PJP Template", 2, pjp_salesman_lookup_df, pjp_store_lookup_df
-                )
-                # Determine "row has data" from the RAW Kode Toko input,
-                # not from the derived/looked-up "Nama Distributor" column.
-                # Nama Distributor is re-computed via a VLOOKUP-equivalent
-                # against pjp_store_df (scoped to selected_dist_code) — if
-                # that lookup fails to match a row's Kode Toko for any
-                # reason, Nama Distributor silently becomes "", which used
-                # to cause the row (and potentially ALL rows) to be dropped
-                # here with no explanation. Using the raw "kode_toko" column
-                # instead means genuinely filled rows always survive to the
-                # per-row validation below, where a real lookup miss is
-                # reported explicitly (e.g. "Kode Toko 'X' tidak ditemukan
-                # di master store.") instead of vanishing silently.
-                _row_key_col = "kode_toko" if "kode_toko" in pjp_new_df.columns else "Kode Toko"
-                pjp_new_df = pjp_new_df[
-                    pjp_new_df[_row_key_col].notna()
-                    & (pjp_new_df[_row_key_col].astype(str).str.strip() != "")
-                ]
-                pjp_new_df = pjp_new_df.reset_index(drop=True)
-                # Tag every uploaded row with the CURRENT snapshot month
-                # (YYYY-MM, from system date at upload time) — this is what
-                # drives the automatic replace-current/preserve-history
-                # logic below. No manual month/year selection needed.
-                pjp_new_df["snapshot_month"] = datetime.now().strftime("%Y-%m")
-            except Exception as e:
-                st.error(f"Gagal membaca sheet: {e}")
-                st.stop()
-
-            if pjp_new_df.empty:
-                st.warning("Tidak ada data di file yang diupload.")
-                st.stop()
-
-            pjp_u_errors, pjp_u_warnings = validate_pjp_df(
-                pjp_new_df,
-                distributor_map,
-                store_df=pjp_store_lookup_df,
-                salesman_df=pjp_salesman_lookup_df,
-                selected_dist_code=selected_dist_code,
-            )
-
-            if pjp_u_errors or pjp_u_warnings:
-                if pjp_u_errors:
-                    st.error(f"**❌ {len(pjp_u_errors)} ERROR:**")
-                    for e in pjp_u_errors:
-                        st.markdown(f"- {e}")
-                if pjp_u_warnings:
-                    st.warning(f"**⚠️ {len(pjp_u_warnings)} PERINGATAN:**")
-                    for w in pjp_u_warnings:
-                        st.markdown(f"- {w}")
-                st.error("Perbaiki semua masalah di atas sebelum melanjutkan update.")
-            else:
-                st.success("✅ Validasi data baru berhasil!")
-
-                st.markdown("### 3️⃣ Konfirmasi & Eksekusi Update")
-
-                _current_snapshot_month = datetime.now().strftime("%Y-%m")
-                scope_label = (
-                    f"semua PJP distributor **{selected_dist_name}**"
-                    if scope_salesman is None
-                    else f"PJP salesman **{scope_salesman}** di distributor **{selected_dist_name}**"
-                )
-
-                st.info(
-                    f"📅 Snapshot bulan berjalan: **{_current_snapshot_month}** "
-                    "(ditentukan otomatis dari tanggal sistem, tidak perlu dipilih manual)."
-                )
-                st.warning(
-                    f"⚠️ Proses ini akan **menghapus data PJP bulan {_current_snapshot_month}** "
-                    f"untuk {scope_label}, kemudian memasukkan **{len(pjp_new_df)} baris baru** "
-                    f"sebagai snapshot bulan {_current_snapshot_month}. "
-                    "**Data PJP bulan-bulan sebelumnya tetap aman dan tidak akan terhapus.** "
-                    "Tindakan ini **tidak dapat dibatalkan**."
-                )
-
-                confirm_update = st.checkbox(
-                    "Saya memahami bahwa data PJP bulan berjalan akan dihapus dan diganti "
-                    "(data bulan sebelumnya tetap tersimpan).",
-                    key="confirm_pjp_update",
-                )
-
-                if st.button(
-                    "🔄 Update PJP",
-                    key="exec_pjp_update",
-                    type="primary",
-                    disabled=not confirm_update,
-                ):
-                    # Authorization is re-established HERE, not inherited from
-                    # the login gate: this branch deletes the current month's
-                    # PJP snapshot before inserting the replacement, and the
-                    # admin may have disabled the account or moved the deadline
-                    # while the user sat on this confirmation screen. Nothing
-                    # below runs unless the fresh check passes.
-                    if not assert_distributor_write_access(scope_dist_code):
-                        st.stop()
-
-                    # Salesman ownership is re-read HERE. The roster validated above
-                    # is held in this session since login, so an ID that an admin has
-                    # since moved to another distributor (Pindah Salesman) or
-                    # deactivated would still pass and be written under the wrong
-                    # distributor. Fails closed: no fresh roster, no DELETE.
-                    try:
-                        load_all_salesman_mapping.clear()
-                        _fresh_roster = load_all_salesman_mapping()
-                    except Exception as exc:  # noqa: BLE001
-                        print(f"[pjp] ownership re-check failed: {exc}", file=sys.stderr)
-                        st.error("Gagal memverifikasi kepemilikan Salesman ID. "
-                                 "Tidak ada data yang diubah. Silakan coba lagi.")
-                        st.stop()
-                    _own_errors, _ = validate_pjp_df(
-                        pjp_new_df,
-                        distributor_map,
-                        store_df=pjp_store_lookup_df,
-                        salesman_df=_fresh_roster,
-                        selected_dist_code=selected_dist_code,
-                    )
-                    if _own_errors:
-                        st.session_state.pjp_salesman_all_df = _fresh_roster
-                        st.error(f"**❌ Data salesman berubah sejak validasi — {len(_own_errors)} "
-                                 "ERROR.** Tidak ada data yang diubah. Download ulang template, "
-                                 "isi ulang, lalu upload kembali.")
-                        for e in _own_errors[:20]:
-                            st.markdown(f"- {e}")
-                        st.stop()
-
-                    with st.spinner(f"Menghapus data PJP bulan {_current_snapshot_month}..."):
-                        ok_del, err_del = delete_pjp_records(
-                            distributor_code=scope_dist_code,
-                            salesman_name=scope_salesman,
-                        )
-
-                    if not ok_del:
-                        st.error(f"Gagal menghapus data PJP bulan berjalan: {err_del}")
-                    else:
-                        with st.spinner("Memasukkan data PJP baru..."):
-                            ok_ins, msg_ins = push_to_bigquery(
-                                pjp_new_df, _PJP_COL_MAP, PJP_TABLE
-                            )
-
-                        if ok_ins:
-                            st.success(
-                                f"✅ Update PJP berhasil! Snapshot bulan **{_current_snapshot_month}** "
-                                f"diganti dengan **{len(pjp_new_df)} baris baru**. "
-                                "Data bulan-bulan sebelumnya tetap tersimpan."
-                            )
-                            st.cache_data.clear()
-                        else:
-                            st.error(
-                                f"Data bulan {_current_snapshot_month} sudah dihapus, tetapi gagal "
-                                f"memasukkan data baru: {msg_ins}\n\n"
-                                "Segera hubungi administrator untuk memulihkan data."
-                            )
-
-    # ── Tab 3: Lihat PJP ─────────────────────────────────────────────────────
-    with tab_view:
-        st.subheader("📋 Lihat Data PJP")
-
-        col_month, col_refresh = st.columns([3, 1])
-        with col_month:
-            current_ym = datetime.now().strftime("%Y-%m")
-            # Build last 6 months as options
-            month_options = [
-                (datetime.now().replace(day=1) - pd.DateOffset(months=i)).strftime("%Y-%m")
-                for i in range(6)
-            ]
-            selected_view_month = st.selectbox(
-                "Snapshot Bulan",
-                month_options,
-                index=0,
-                key="pjp_view_month",
-            )
-        with col_refresh:
-            st.markdown("<br>", unsafe_allow_html=True)
-            refresh_view = st.button("🔄 Refresh", key="pjp_view_refresh", use_container_width=True)
-
-        pjp_view_df = get_pjp_list(distributor_code=selected_dist_code)
-
-        if not pjp_view_df.empty and "snapshot_month" in pjp_view_df.columns:
-            pjp_view_df = pjp_view_df[pjp_view_df["snapshot_month"] == selected_view_month]
-
-        if pjp_view_df.empty:
-            st.info(f"Tidak ada data PJP untuk distributor **{selected_dist_name}** pada bulan **{selected_view_month}**.")
-        else:
-            st.caption(f"Menampilkan **{len(pjp_view_df)} baris** PJP · {selected_dist_name} · {selected_view_month}")
-
-            # Column order mirrors the template's own Frekuensi -> Hari ->
-            # Minggu -> Ket. Minggu flow. `minggu` is the stored week
-            # pattern (Ganjil / Genap / Ganjil + Genap). `callcycle` is
-            # the stored week numbers. `minggu_kategori` is back-derived
-            # from callcycle for display only.
-            if "callcycle" in pjp_view_df.columns:
-                pjp_view_df = pjp_view_df.copy()
-                pjp_view_df["minggu_kategori"] = pjp_view_df["callcycle"].apply(
-                    derive_minggu_from_callcycle
-                )
-
-            display_cols = [c for c in [
-                "salesman_id", "nama_salesman", "kode_toko", "nama_toko",
-                "frekuensi", "hari", "minggu_kategori", "callcycle",
-                "minggu", "kode_distributor", "snapshot_month"
-            ] if c in pjp_view_df.columns]
-            st.dataframe(
-                pjp_view_df[display_cols],
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "minggu_kategori": st.column_config.TextColumn(
-                        "Minggu (dari callcycle)",
-                        help="Kategori minggu diturunkan dari callcycle untuk tampilan saja.",
-                    ),
-                    "callcycle": st.column_config.TextColumn(
-                        "callcycle (Ket. Minggu)",
-                        help="Kolom L template. F1: satu angka (1/3 bila Ganjil, 2/4 bila Genap). F2: 1,3 atau 2,4. F4: 1,2,3,4. F4+: 1,2,3,4,5.",
-                    ),
-                    "minggu": st.column_config.TextColumn(
-                        "minggu",
-                        help="Pola minggu yang dipilih: Ganjil / Genap / Ganjil + Genap.",
-                    ),
-                },
-            )
-
-            csv_bytes = pjp_view_df[display_cols].to_csv(index=False).encode("utf-8")
-            st.download_button(
-                "⬇️ Download CSV",
-                data=csv_bytes,
-                file_name=f"PJP_{selected_dist_code}_{selected_view_month}.csv",
-                mime="text/csv",
-            )
+    render_pjp_update_page()

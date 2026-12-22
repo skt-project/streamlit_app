@@ -480,7 +480,24 @@ def test_transfer_screen_is_reachable_only_from_the_admin_dashboard():
 
 
 def test_pjp_update_rereads_salesman_ownership_before_it_deletes_anything():
+    # Both Update PJP flows end in _pjp_execute_plan(): authorize, re-read the roster, re-validate,
+    # and only then run the replace (the DELETE + INSERT transaction).
     assert _SRC_TEXT.count("load_all_salesman_mapping.clear()") == 1
-    block_start = _SRC_TEXT.index("load_all_salesman_mapping.clear()")
-    assert block_start < _SRC_TEXT.index("ok_del, err_del = delete_pjp_records(")
-    assert block_start > _SRC_TEXT.index("if not assert_distributor_write_access(scope_dist_code):")
+    seg = ast.get_source_segment(_SRC_TEXT, _fn("_pjp_execute_plan"))
+    reread = seg.index("load_all_salesman_mapping.clear()")
+    assert seg.index("assert_distributor_write_access(plan.dist_code)") < reread
+    assert reread < seg.index("_pjp_validate_candidate(")
+    assert seg.index("_pjp_validate_candidate(") < seg.index("pjp_period.replace_snapshot(")
+
+
+def test_the_replace_is_reachable_only_through_the_guarded_executor():
+    # No other code path may call the replace, or the checks above could be bypassed.
+    def calls_replace(node):
+        return [c for c in ast.walk(node) if isinstance(c, ast.Call)
+                and isinstance(c.func, ast.Attribute) and c.func.attr == "replace_snapshot"]
+
+    assert calls_replace(_TREE) == calls_replace(_fn("_pjp_execute_plan"))
+    assert len(calls_replace(_TREE)) == 1
+    # The old two-step helpers (DELETE, then a separate load job) are gone for good.
+    assert "def delete_pjp_records" not in _SRC_TEXT
+    assert "def push_to_bigquery" not in _SRC_TEXT
