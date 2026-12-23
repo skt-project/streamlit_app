@@ -2527,13 +2527,17 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
     steve_df = non_stop_df[steve_mask].reset_index(drop=True)
     sul1_mask = non_stop_df["Remark"].str.strip().str.lower() == "reject (sulawesi only)"
     sul1_df = non_stop_df[sul1_mask].reset_index(drop=True)
-    approval_mask = (non_stop_df["Remark"].str.strip().str.lower().isin(["reject","reject with suggestion"]) & ~steve_mask & ~sul1_mask)
+    # Gambar kategori "Reject (Negative Allocation)": semua baris (non-stop) dengan National Alloc Status "> 75%"
+    # + Reject (Stop by Steve). Hanya utk gambar; daftar "Product Code yang Harus Dihapus" tetap pakai steve_mask.
+    neg_img_mask = steve_mask | (_na_75 & ~sul1_mask)
+    neg_img_df = non_stop_df[neg_img_mask].reset_index(drop=True)
+    approval_mask = (non_stop_df["Remark"].str.strip().str.lower().isin(["reject","reject with suggestion"]) & ~neg_img_mask & ~sul1_mask)
     approval_df = non_stop_df[approval_mask].reset_index(drop=True)
 
     cat1, cat2, cat3 = st.columns(3)
     for col_ui, df_cat, title, label, icon in [
         (cat1, stop_df, "Product <br> Stop PO / OOS / DISCONTINUED / UNAVAILABLE / Price Not Available Yet", "product_stop_po", "🚫"),
-        (cat2, steve_df, "Reject (Negative Allocation)", "reject_negative_allocation", "❌"),
+        (cat2, neg_img_df, "Reject (Negative Allocation) - National Alloc > 75%", "reject_negative_allocation", "❌"),
         (cat3, approval_df, "Product Reject ≠ High WOI", "product_reject", "⚠️"),
     ]:
         with col_ui:
