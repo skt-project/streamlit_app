@@ -256,7 +256,7 @@ def get_sku_data(sku_list) -> pd.DataFrame:
 # Daftar SKU yang dianggap NPD / punya allocation di bulan ini.
 # Dipakai di 2 tempat (otomatis ikut berubah, tidak perlu edit query):
 #   1. _get_npd_data_cached()    -> highlight biru NPD di Excel
-#   2. get_national_alloc_total() -> hitung National Alloc Qty (Basis)
+#   2. get_national_alloc_total() -> hitung total alokasi nasional per SKU
 #
 # Cara ganti tiap bulan: ubah isi list di bawah (pakai huruf BESAR).
 # Mau tampilkan SEMUA SKU di npd_allocation (tanpa filter)? -> set jadi [].
@@ -752,31 +752,27 @@ def get_max_monthly_st_ytd() -> pd.DataFrame:
 #===modifikasi ST dari Distri baru===== END
 
 
+# get_alloc = TOTAL alokasi nasional per SKU bulan ini = SUM(allocation) dari npd_allocation
+# (alokasi awal, bukan "remaining" per region yang bisa minus).
+# Error sengaja tidak ditangkap di fungsi cache ini supaya kegagalan tidak ke-cache 1 jam.
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_national_alloc_total() -> pd.DataFrame:
+def get_alloc() -> pd.DataFrame:
     query = f"""
-        WITH npd AS (
-            SELECT DISTINCT UPPER(sku) AS sku
-            FROM `{GCP_PROJECT_ID}.gt_schema.npd_allocation`
-            WHERE calendar_date = DATE_TRUNC(CURRENT_DATE('Asia/Jakarta'), MONTH)
-            {_npd_sku_filter_sql('sku')}  -- filter SKU NPD: ubah di NPD_ALLOC_SKUS
-        ),
-        per_region AS (
-            SELECT UPPER(region) AS region, UPPER(sku) AS sku,
-                   MAX(remaining_allocation_qty_region) AS alloc
-            FROM `{GCP_PROJECT_ID}.{BQ_DATASET}.{BQ_TABLE}`
-            WHERE UPPER(sku) IN (SELECT sku FROM npd)
-            GROUP BY ALL
-        )
-        SELECT sku, SUM(alloc) AS national_alloc_sku, COUNT(DISTINCT region) AS n_region
-        FROM per_region
+        SELECT UPPER(TRIM(sku)) AS sku, SUM(allocation) AS national_alloc_sku
+        FROM `{GCP_PROJECT_ID}.gt_schema.npd_allocation`
+        WHERE calendar_date = DATE_TRUNC(CURRENT_DATE('Asia/Jakarta'), MONTH)
+        {_npd_sku_filter_sql('sku')}  -- filter SKU NPD: ubah di NPD_ALLOC_SKUS
         GROUP BY sku
     """
+    return get_bq_client().query(query).to_dataframe()
+
+
+def get_national_alloc_total() -> pd.DataFrame:
     try:
-        return get_bq_client().query(query).to_dataframe()
+        return get_alloc()
     except Exception as e:
-        st.warning(f"⚠️ Gagal memuat total alokasi nasional: {e}")
-        return pd.DataFrame(columns=["sku", "national_alloc_sku", "n_region"])
+        st.warning(f"⚠️ Gagal memuat total alokasi nasional (get_alloc): {e}")
+        return pd.DataFrame(columns=["sku", "national_alloc_sku"])
 
 
 def add_national_alloc_total(res_df: pd.DataFrame) -> pd.DataFrame:
@@ -793,21 +789,111 @@ def add_national_alloc_total(res_df: pd.DataFrame) -> pd.DataFrame:
     return res_df
 
 
-def add_national_alloc_status(res_df: pd.DataFrame) -> pd.DataFrame:
-    po = pd.to_numeric(res_df["PO Qty"], errors="coerce").astype("float64").fillna(0)
-    alloc = pd.to_numeric(res_df["National Alloc Total (SKU)"], errors="coerce").astype("float64")
-    pct = po / alloc.where(alloc > 0)
-    res_df["National Alloc Qty (Basis)"] = po
-    res_df["National Alloc %"] = pct
+# MIN PO  = tanggal order PERTAMA (MIN order_date) per distributor + SKU.
+# PO MTD  = SUM(order_qty) bulan berjalan per SKU (dipakai utk National Alloc %).
+# Sumber: dms.gt_po_tracking_all_mv.
+#
+# Aturan PO MTD (bulan = bulan berjalan, hari bisa diubah di sini):
+#   - brand harus G2G / NEXTPRIME / BODIBREZE
+#   - SKU harus ada di npd_allocation bulan ini (hanya utk PO MTD, bukan MIN PO)
+#   - order_date >= tgl PO_MTD_START_DAY bulan ini
+#   - SKU di PO_MTD_LATE_SKUS baru dihitung mulai tgl PO_MTD_LATE_SKU_START_DAY bulan ini
+# Naikkan angka ini tiap rumus/query National Alloc diubah -> hasil simulasi lama di session otomatis dibuang & dihitung ulang
+ALLOC_LOGIC_VERSION = 3
+PO_MTD_BRANDS = ("G2G", "NEXTPRIME", "BODIBREZE")
+PO_MTD_START_DAY = 11
+PO_MTD_LATE_SKU_START_DAY = 17
+PO_MTD_LATE_SKUS = (
+    "G2G-20900", "G2G-20901", "G2G-20902", "G2G-20903", "G2G-20904", "G2G-20905",
+    "G2G-325000", "G2G-325001", "G2G-325002", "G2G-325003", "G2G-325004", "G2G-325005",
+)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_first_po_date() -> pd.DataFrame:
+    # error sengaja TIDAK ditangkap di sini: st.cache_data tidak menyimpan hasil yang error,
+    # jadi kegagalan query tidak ke-cache sebagai tabel kosong selama 1 jam.
+    _brands = ", ".join(f"'{b}'" for b in PO_MTD_BRANDS)
+    _late = ", ".join(f"'{x}'" for x in PO_MTD_LATE_SKUS)
+    query = f"""
+        WITH d AS (
+            SELECT CURRENT_DATE('Asia/Jakarta') AS today,
+                   DATE_TRUNC(CURRENT_DATE('Asia/Jakarta'), MONTH) AS m0
+        ),
+        -- PO MTD hanya utk SKU yang ada di npd_allocation bulan ini (MIN PO tetap semua SKU)
+        npd AS (
+            SELECT DISTINCT UPPER(TRIM(sku)) AS sku
+            FROM `{GCP_PROJECT_ID}.gt_schema.npd_allocation`
+            WHERE calendar_date = DATE_TRUNC(CURRENT_DATE('Asia/Jakarta'), MONTH)
+            {_npd_sku_filter_sql('sku')}
+        )
+        SELECT UPPER(TRIM(a.distributor_name)) AS distributor_name,
+               UPPER(TRIM(a.sku)) AS sku,
+               MIN(a.order_date) AS first_po_date,
+               SUM(IF(
+                   n.sku IS NOT NULL
+                   AND a.order_date >= DATE_ADD(d.m0, INTERVAL {PO_MTD_START_DAY - 1} DAY)
+                   AND a.order_date <= d.today
+                   AND (UPPER(TRIM(a.sku)) NOT IN ({_late})
+                        OR a.order_date >= DATE_ADD(d.m0, INTERVAL {PO_MTD_LATE_SKU_START_DAY - 1} DAY)),
+                   a.order_qty, 0)) AS po_qty_mtd
+        FROM `skintific-data-warehouse.dms.gt_po_tracking_all_mv` AS a
+        CROSS JOIN d
+        LEFT JOIN npd AS n ON UPPER(TRIM(a.sku)) = n.sku
+        WHERE a.brand IN ({_brands})
+        GROUP BY ALL
+    """
+    return get_bq_client().query(query).to_dataframe()
+
+
+def get_first_po_date() -> pd.DataFrame:
+    try:
+        return _fetch_first_po_date()
+    except Exception as e:
+        st.warning(f"⚠️ Gagal memuat MIN PO / PO MTD: {e}")
+        return pd.DataFrame(columns=["distributor_name", "sku", "first_po_date", "po_qty_mtd"])
+
+
+def add_first_po_date(res_df: pd.DataFrame) -> pd.DataFrame:
+    # Isi kolom "MIN PO" (YYYY-MM-DD, lookup Distributor+SKU; kosong kalau belum pernah PO)
+    # dan "National PO MTD (SKU)" (SUM PO bulan ini semua distributor per SKU).
+    res_df["MIN PO"] = ""
+    res_df["National PO MTD (SKU)"] = 0.0
+    fp = get_first_po_date()
+    if fp.empty:
+        return res_df
+    _mtd = pd.to_numeric(fp["po_qty_mtd"], errors="coerce").fillna(0).groupby(fp["sku"]).sum().to_dict()
+    res_df["National PO MTD (SKU)"] = res_df["SKU"].astype(str).str.strip().str.upper().map(_mtd).fillna(0.0)
+    fp = fp.assign(first_po_date=pd.to_datetime(fp["first_po_date"], errors="coerce").dt.strftime("%Y-%m-%d"))
+    fp_map = fp.set_index(["distributor_name", "sku"])["first_po_date"].to_dict()
+    keys = zip(res_df["Distributor"].astype(str).str.strip().str.upper(),
+               res_df["SKU"].astype(str).str.strip().str.upper())
+    res_df["MIN PO"] = [fp_map.get(k, "") or "" for k in keys]
+    return res_df
+
+
+def _national_alloc_pct_status(res_df: pd.DataFrame, qty: pd.Series):
+    """National Alloc % = PO MTD nasional SKU (gt_po_tracking_all_mv) / Total alokasi nasional SKU (npd_allocation).
+    Bisa > 100% (mis. 150%). Status kosong kalau baris ini tidak ada qty / persen tidak bisa dihitung."""
+    mtd = pd.to_numeric(res_df["National PO MTD (SKU)"], errors="coerce").astype("float64").fillna(0)
+    total = pd.to_numeric(res_df["National Alloc Total (SKU)"], errors="coerce").astype("float64")
+    pct = mtd / total.abs().where(total != 0)
     pct_np = pct.to_numpy(dtype="float64", na_value=np.nan)
-    po_np = po.to_numpy(dtype="float64")
-    alloc_np = alloc.to_numpy(dtype="float64", na_value=np.nan)
-    neg_alloc = (alloc_np < 0) & (po_np > 0)  # alokasi nasional SKU minus -> otomatis > 75%
-    res_df["National Alloc Status"] = np.select(
-        [neg_alloc, (po_np <= 0) | np.isnan(pct_np), pct_np >= 0.75],
+    total_np = total.to_numpy(dtype="float64", na_value=np.nan)
+    qty_np = qty.to_numpy(dtype="float64")
+    status = np.select(
+        [(total_np < 0) & (qty_np > 0), (qty_np <= 0) | np.isnan(pct_np), pct_np >= 0.75],
         ["> 75% National Alloc", "", "> 75% National Alloc"],
         default="< 75% National Alloc",
     )
+    return pct, status
+
+
+def add_national_alloc_status(res_df: pd.DataFrame) -> pd.DataFrame:
+    po = pd.to_numeric(res_df["PO Qty"], errors="coerce").astype("float64").fillna(0)
+    pct, status = _national_alloc_pct_status(res_df, po)
+    res_df["National Alloc %"] = pct
+    res_df["National Alloc Status"] = status
     return res_df
 
 def additional_suggestion(res_df: pd.DataFrame) -> pd.DataFrame:
@@ -815,17 +901,7 @@ def additional_suggestion(res_df: pd.DataFrame) -> pd.DataFrame:
     if not is_add.any():
         return res_df
     qty = pd.to_numeric(res_df["Suggested QTY Final"], errors="coerce").astype("float64").fillna(0)
-    alloc = pd.to_numeric(res_df["National Alloc Total (SKU)"], errors="coerce").astype("float64")
-    pct = qty / alloc.where(alloc > 0)
-    pct_np = pct.to_numpy(dtype="float64", na_value=np.nan)
-    qty_np = qty.to_numpy(dtype="float64")
-    alloc_np = alloc.to_numpy(dtype="float64", na_value=np.nan)
-    status = np.select(
-        [(alloc_np < 0) & (qty_np > 0), (qty_np <= 0) | np.isnan(pct_np), pct_np >= 0.75],
-        ["> 75% National Alloc", "", "> 75% National Alloc"],
-        default="< 75% National Alloc",
-    )
-    res_df.loc[is_add, "National Alloc Qty (Basis)"] = qty[is_add]
+    pct, status = _national_alloc_pct_status(res_df, qty)
     res_df.loc[is_add, "National Alloc %"] = pct[is_add]
     res_df.loc[is_add, "National Alloc Status"] = status[is_add.to_numpy()]
     return res_df
@@ -1069,7 +1145,7 @@ def _write_po_rows(ws, df_no_flag, is_po_sku_series, npd_sku_list=None):
     reject_font = Font(bold=True, color="D73E3E")
     suggest_font = Font(bold=True, color="F3C94C")
     currency_cols = ["PO Value", "Suggested PO Value", "Suggested Value Final"]
-    integer_cols = ["Remaining Allocation (By Region)", "National Alloc Qty (Basis)", "Avg Weekly Sales LM (Qty)",
+    integer_cols = ["Remaining Allocation (By Region)", "National PO MTD (SKU)", "Avg Weekly Sales LM (Qty)",
                     "Target SO", "Suggested QTY SO", "Suggested QTY Final"]
     decimal_cols = ["WOI (Stock + PO Ori)", "WOI STANDARD", "WOI Threshold", "Current WOI",
                     "WOI After Buffer (Stock + Suggested Qty)",
@@ -1085,7 +1161,7 @@ def _write_po_rows(ws, df_no_flag, is_po_sku_series, npd_sku_list=None):
             else:
                 orig_idx = r_idx - 2
                 col_name = headers[c_idx - 1] if c_idx - 1 < len(headers) else ""
-                if c_idx <= 11:
+                if c_idx <= 12:  # 12 kolom pertama diwarnai (sudah termasuk "MIN PO"); naikkan kalau tambah kolom sebelum "Remark"
                     is_po_row = is_po_sku_series.iloc[orig_idx]
                     cell.fill = po_fill if is_po_row else suggestion_fill
                 if col_name in currency_cols: cell.number_format = "#,##0.00"
@@ -1685,6 +1761,7 @@ def _run_po_simulation(sim_df, sku_col, qty_col, dist_col,
             res_df = apply_sku_rejection_rules(__REJECTED_SKUS_2, res_df, region_list_2, is_in=False)
         
         res_df = add_woi_threshold_status(res_df, dist_name, get_max_monthly_st_ytd())
+        res_df = add_first_po_date(res_df)
         res_df = add_national_alloc_total(res_df)
         res_df = add_national_alloc_status(res_df)
         res_df = additional_suggestion(res_df)
@@ -1739,13 +1816,13 @@ def _run_po_simulation(sim_df, sku_col, qty_col, dist_col,
 #----------------PENAMAAN KOLOM", jika mau tambah kolom
         out_cols = ["Distributor","SKU","Product Name","Assortment","Supply Control",
                     "Avg Weekly Sales LM (Qty)","Total Stock (Qty)","Current WOI",
-                    "PO Qty","PO Value","WOI (Stock + PO Ori)","WOI STANDARD","80% Max ST YTD","WOI Threshold","WOI Threshold Status","Remark",
+                    "MIN PO","PO Qty","PO Value","WOI (Stock + PO Ori)","WOI STANDARD","80% Max ST YTD","WOI Threshold","WOI Threshold Status","Remark",
                     "Suggested PO buffer","Suggested PO Value",
                     "Target SO","Suggested QTY SO","Target SI",#"Actual SI MTD",
                     "Suggested QTY SI","Suggested QTY Final","Suggested Value Final",
                     "WOI After Buffer (Stock + Suggested Qty)",
                     "Stock + Suggested Qty WOI (Projection at EOM)",
-                    "Remaining Allocation (By Region)","National Alloc Qty (Basis)","National Alloc %","National Alloc Status","is_po_sku","RSA Notes", "MOQ", "Check MOQ"]
+                    "Remaining Allocation (By Region)","National Alloc Total (SKU)","National PO MTD (SKU)","National Alloc %","National Alloc Status","is_po_sku","RSA Notes", "MOQ", "Check MOQ"]
 
         # brand ditangkap terpisah (tidak masuk output PO Simulator), khusus untuk Section 8
         if "brand" in res_df.columns:
@@ -2384,7 +2461,9 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
         alloc_df = final_disp.copy()
         alloc_df[alloc_col] = pd.to_numeric(alloc_df[alloc_col], errors="coerce")
         alloc_df = alloc_df[alloc_df[alloc_col].notna() & (alloc_df[alloc_col] != 0)]
-        show_cols = list(dict.fromkeys([c for c in PO_IMG_COLS + [alloc_col] if c in alloc_df.columns]))
+        # + total alokasi nasional per SKU, PO nasional bulan ini (MTD), dan persentasenya
+        _nat_cols = ["National Alloc Total (SKU)", "National PO MTD (SKU)", "National Alloc %"]
+        show_cols = list(dict.fromkeys([c for c in PO_IMG_COLS + [alloc_col] + _nat_cols if c in alloc_df.columns]))
         if alloc_df.empty:
             st.info("Tidak ada baris dengan allocation tersedia.")
         else:
@@ -2392,14 +2471,19 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
                 with st.expander(f"📦 {dist_alloc} — {len(grp)} baris", expanded=True):
                     grp_disp = grp[show_cols].reset_index(drop=True)
                     num_cols_alloc = grp_disp.select_dtypes(include=['number']).columns
-                    st.dataframe(grp_disp.style.format({c: "{:.2f}" for c in num_cols_alloc}, na_rep="-"), use_container_width=True, hide_index=True)
+                    _fmt_alloc = {c: "{:.2f}" for c in num_cols_alloc}
+                    if "National Alloc %" in _fmt_alloc: _fmt_alloc["National Alloc %"] = "{:.1%}"
+                    for _c in ("National Alloc Total (SKU)", "National PO MTD (SKU)"):
+                        if _c in _fmt_alloc: _fmt_alloc[_c] = "{:,.0f}"
+                    st.dataframe(grp_disp.style.format(_fmt_alloc, na_rep="-"), use_container_width=True, hide_index=True)
+
 
     final_step = 3 + (1 if alloc_col else 0)
 
     # kolom bantu (tidak ditampilkan di file download PO Result)
     # + semua kolom bawaan file upload (DESCRIPTION, DPP, TOTAL PRICE, _source_file, dst.) yang digabung ke hasil
     # _source_file tetap ditampilkan di Excel (nama file sumber PO)
-    _hide_dl = ["WOI Threshold"] +[c for c in extra_cols if c != "_source_file"]
+    _hide_dl = ["WOI Threshold", "National Alloc Total (SKU)"] +[c for c in extra_cols if c != "_source_file"]
     dl_data = to_excel_single_sheet(final_disp.drop(columns=_hide_dl, errors="ignore"), e_npd)
     st.download_button(label=f"Download PO Result.xlsx ({len(final_disp)} baris)", data=dl_data,
                         file_name=f"PO Result {datetime.now().strftime('%Y%m%d')}.xlsx",
@@ -4148,10 +4232,11 @@ if st.session_state.get('page') == 'po_changer':
                 _cached = st.session_state.get("sim_result_rsa")
                 _need_cols = {"Suggested PO buffer", "Suggested QTY SO", "Suggested QTY Final",
                               "WOI Threshold", "WOI Threshold Status", "WOI STANDARD", "80% Max ST YTD",
-                              "National Alloc %", "National Alloc Status", "National Alloc Qty (Basis)"}
+                              "National Alloc %", "National Alloc Status",
+                              "National PO MTD (SKU)", "National Alloc Total (SKU)"}  # penanda versi rumus baru -> cache lama otomatis dihitung ulang
                 if _cached and _cached.get("dfs"):
                     _first_df = next(iter(_cached["dfs"].values()))
-                    if not _need_cols.issubset(_first_df.columns):
+                    if (not _need_cols.issubset(_first_df.columns)) or _cached.get("alloc_ver") != ALLOC_LOGIC_VERSION:
                         st.session_state.pop("sim_result_rsa", None)
                 if st.session_state.get("sim_result_rsa") is None:
                     excel_dfs, all_npd, brand_map = _run_po_simulation(
@@ -4161,7 +4246,8 @@ if st.session_state.get('page') == 'po_changer':
                         __REJECTED_SKUS_2, _REGION_LIST_2,
                         _LIMITED_SKUS_QTY, ___MAX_QTY_LIMIT,
                     )
-                    st.session_state["sim_result_rsa"] = {"dfs": excel_dfs, "npd": all_npd, "brand_map": brand_map}
+                    st.session_state["sim_result_rsa"] = {"dfs": excel_dfs, "npd": all_npd, "brand_map": brand_map,
+                                                          "alloc_ver": ALLOC_LOGIC_VERSION}
                     st.rerun()
 
                 sim_out = st.session_state.get("sim_result_rsa")
@@ -4422,11 +4508,12 @@ if st.session_state.get('page') == 'po_spv':
             _sig = _hashlib.md5(uploaded_file.getvalue()).hexdigest()
             _need_cols = {"Suggested PO buffer", "Suggested QTY SO", "Suggested QTY Final",
                           "WOI Threshold", "WOI Threshold Status", "WOI STANDARD", "80% Max ST YTD",
-                          "National Alloc %", "National Alloc Status", "National Alloc Qty (Basis)"}
+                          "National Alloc %", "National Alloc Status",
+                          "National PO MTD (SKU)", "National Alloc Total (SKU)"}  # penanda versi rumus baru -> cache lama otomatis dihitung ulang
             _spv_cache =st.session_state.get("sim_result_spv")
             if _spv_cache and _spv_cache.get("dfs"):
                 _first = next(iter(_spv_cache["dfs"].values()))
-                if not _need_cols.issubset(_first.columns):
+                if (not _need_cols.issubset(_first.columns)) or _spv_cache.get("alloc_ver") != ALLOC_LOGIC_VERSION:
                     _spv_cache = None
             if _spv_cache is None or _spv_cache.get("sig") != _sig:
                 _sim_in = po_df[["Distributor", "Customer SKU Code", "PO Qty"]].copy()
@@ -4444,7 +4531,7 @@ if st.session_state.get('page') == 'po_spv':
                         import traceback as _tb
                         st.code(_tb.format_exc())
                     st.stop()
-                _spv_cache = {"sig": _sig, "dfs": _dfs, "npd": _npd}
+                _spv_cache = {"sig": _sig, "dfs": _dfs, "npd": _npd, "alloc_ver": ALLOC_LOGIC_VERSION}
                 st.session_state["sim_result_spv"] = _spv_cache
 
             excel_dfs = _spv_cache["dfs"]
@@ -4499,9 +4586,10 @@ if st.session_state.get('page') == 'po_spv':
                     "WOI After Buffer (Stock + Suggested Qty)",
                     "Stock + Suggested Qty WOI (Projection at EOM)",
                     "Remaining Allocation (By Region)",
-                    "National Alloc Qty (Basis)", "National Alloc %", "National Alloc Status",
+                    "National Alloc %", "National Alloc Status",
                 ]
-                st.dataframe(final_display_df.reindex(columns=final_cols).reset_index(drop=True))
+                st.dataframe(final_display_df.reindex(columns=final_cols).reset_index(drop=True),
+                             column_config={"National Alloc %": st.column_config.NumberColumn("National Alloc %", format="percent")})
             except Exception as e:
                 st.error("❌ **Simulasi selesai, tapi hasil gagal dibuat jadi Excel/tabel.**  \n"
                          f"`{type(e).__name__}: {e}`  \nCoba upload ulang file; kalau masih sama, kirim detail ini ke admin.")
