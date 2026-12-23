@@ -2448,7 +2448,21 @@ def _render_sim_results(e_dfs, e_npd, folder_res, sku_col_sim, qty_col_sim, dist
     if top10.empty:
         st.info("Tidak ada SKU Reject dengan stock > 0 dan WOI (Stock + PO Ori) > 15.")
     else:
-        st.caption(f"{len(top10)} baris ditemukan")
+        # Baris info "N baris ditemukan" + tombol download gambar di sebelahnya (format angka sama dgn gambar kategori)
+        _c_info, _c_dl = st.columns([3, 1], vertical_alignment="center")
+        _c_info.caption(f"{len(top10)} baris ditemukan")
+        if MATPLOTLIB_OK:
+            try:
+                _top10_img = top10.copy()
+                for _nc in num_cols_top10:
+                    _top10_img[_nc] = _top10_img[_nc].apply(
+                        lambda v: f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if pd.notna(v) else "")
+                _top10_png = df_to_image_bytes(_top10_img, title="Preview Data - Top WOI (Exclude STOP PO/DISCONTINUED)")
+                _c_dl.download_button(label="Download Preview Top WOI (.png)", data=_top10_png,
+                                      file_name=f"top_woi_preview_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png",
+                                      mime="image/png", use_container_width=True, key="dl_img_top10_woi")
+            except Exception as e:
+                _c_dl.error(f"Gagal generate gambar Top WOI: {e}")
         st.dataframe(
             top10.style.set_properties(**{"background-color":"#D6EAF8","color":"#1a1a2e","border":"1px solid #AED6F1"})
                  .format({c: "{:.2f}" for c in num_cols_top10}, na_rep="-"),
